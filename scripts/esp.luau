@@ -198,16 +198,11 @@ local function refreshEntry(player, entry, cam)
         entry.hide()
         return
     end
-    local boxCF, boxSize = character:GetBoundingBox()
-    local halfHeight = boxSize.Y * 0.5
-    local topPos = boxCF.Position + Vector3.new(0, halfHeight, 0)
-    local bottomPos = boxCF.Position - Vector3.new(0, halfHeight, 0)
-    local topScreen, topVisible = cam:WorldToViewportPoint(topPos)
-    local bottomScreen, bottomVisible = cam:WorldToViewportPoint(bottomPos)
-    if not topVisible or not bottomVisible then
-        entry.hide()
-        return
-    end
+    local head = character:FindFirstChild("Head")
+    local topPos = head and (head.Position + Vector3.new(0, 0.6, 0)) or (root.Position + Vector3.new(0, 2.9, 0))
+    local bottomPos = root.Position - Vector3.new(0, 2.9, 0)
+    local topScreen = cam:WorldToViewportPoint(topPos)
+    local bottomScreen = cam:WorldToViewportPoint(bottomPos)
     if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
         entry.hide()
         return

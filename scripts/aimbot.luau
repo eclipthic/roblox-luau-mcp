@@ -1,6 +1,6 @@
 -- Roblox Luau Helper MCP template: aimbot
 -- Client-side executor script. Server-side validation/game scripts may override client changes.
--- activation=hold; aim key: E
+-- activation=hold; aim key: CapsLock
 
 local function sharedEnv()
     if type(getgenv) == "function" then
@@ -30,7 +30,7 @@ local CONFIG = {
     teamCheck = true,
     visibilityCheck = true,
     activation = "hold",
-    aimKey = "E",
+    aimKey = "CapsLock",
     targetPart = "head",
 }
 
@@ -133,7 +133,7 @@ local function onRenderStep(dt)
     if UserInputService:GetFocusedTextBox() then
         return
     end
-    if CONFIG.activation == "hold" and not (UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) or UserInputService:IsKeyDown(aimKey)) then
+    if CONFIG.activation == "hold" and not UserInputService:IsKeyDown(aimKey) then
         return
     end
     local cam = workspace.CurrentCamera
