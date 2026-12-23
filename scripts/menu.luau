@@ -17,6 +17,8 @@ for _, key in ipairs({
     "RBX_LUAU_MCP_AIMBOT_Cleanup",
     "RBX_LUAU_MCP_FLY_Cleanup",
     "RBX_LUAU_MCP_GODMODE_Cleanup",
+    "RBX_LUAU_MCP_WALLSHOOT_Cleanup",
+    "RBX_LUAU_MCP_SNAPFIRE_Cleanup",
 }) do
     if type(shared[key]) == "function" then
         pcall(shared[key])
@@ -34,6 +36,8 @@ local S = {
     aim = true,
     fly = false,
     god = false,
+    wall = true,
+    silent = true,
     aimFov = 180,
     aimSmooth = 0.25,
     flySpeed = 60,
@@ -512,6 +516,180 @@ local function godRemoveForceField()
 end
 
 -- ---------------------------------------------------------------------------
+-- Wall Shoot (CanQuery=false on map parts so client raycasts pass through;
+-- character parts stay queryable). Server-validated shots are unaffected.
+-- ---------------------------------------------------------------------------
+
+local wallChangedParts = {}
+
+local function wallCharacterSet()
+    local set = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        local character = player.Character
+        if character then
+            set[character] = true
+        end
+    end
+    return set
+end
+
+local function wallIsCharacterPart(part, charSet)
+    local current = part
+    local guard = 0
+    while current ~= nil and current ~= workspace and guard < 16 do
+        if charSet[current] then
+            return true
+        end
+        current = current.Parent
+        guard = guard + 1
+    end
+    return false
+end
+
+local function wallScan()
+    local charSet = wallCharacterSet()
+    for part in pairs(wallChangedParts) do
+        if part.Parent == nil then
+            wallChangedParts[part] = nil
+        end
+    end
+    for _, descendant in ipairs(workspace:GetDescendants()) do
+        if descendant:IsA("BasePart") and descendant.CanQuery then
+            if not wallIsCharacterPart(descendant, charSet) then
+                descendant.CanQuery = false
+                wallChangedParts[descendant] = true
+            end
+        end
+    end
+end
+
+local function wallRestoreAll()
+    for part in pairs(wallChangedParts) do
+        if part.Parent ~= nil then
+            part.CanQuery = true
+        end
+    end
+    table.clear(wallChangedParts)
+end
+
+-- ---------------------------------------------------------------------------
+-- Silent Aim (snap camera to target only inside weapon Activated handlers,
+-- restore right after). Works only if the gun reads camera synchronously.
+-- ---------------------------------------------------------------------------
+
+local SNAP_FOV = 300
+local SNAP_MAX_DISTANCE = 1000
+local snapHooked = {}
+local snapOriginals = {}
+
+local function snapFindTarget()
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return nil, nil
+    end
+    local viewport = cam.ViewportSize
+    local centerX = viewport.X * 0.5
+    local centerY = viewport.Y * 0.5
+    local bestPosition = nil
+    local bestScore = math.huge
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer then
+            local sameTeam = player.Team ~= nil and player.Team == localPlayer.Team
+            if not sameTeam then
+                local character = player.Character
+                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                local part = character and (character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart"))
+                if humanoid and humanoid.Health > 0 and part then
+                    local targetPosition = part.Position
+                    local distance = (cam.CFrame.Position - targetPosition).Magnitude
+                    if distance <= SNAP_MAX_DISTANCE then
+                        local screenPosition, onScreen = cam:WorldToViewportPoint(targetPosition)
+                        if onScreen and screenPosition.Z > 0 then
+                            local dx = screenPosition.X - centerX
+                            local dy = screenPosition.Y - centerY
+                            local score = math.sqrt(dx * dx + dy * dy)
+                            if score <= SNAP_FOV and score < bestScore then
+                                bestScore = score
+                                bestPosition = targetPosition
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPosition, cam
+end
+
+local function snapMakeWrapper(originalFn)
+    return function(...)
+        if not S.silent or not windowFocused then
+            return originalFn(...)
+        end
+        if UserInputService:GetFocusedTextBox() then
+            return originalFn(...)
+        end
+        local targetPosition, cam = snapFindTarget()
+        if not targetPosition or not cam then
+            return originalFn(...)
+        end
+        local camPosition = cam.CFrame.Position
+        if (targetPosition - camPosition).Magnitude < 0.001 then
+            return originalFn(...)
+        end
+        local savedCFrame = cam.CFrame
+        cam.CFrame = CFrame.lookAt(camPosition, targetPosition)
+        local results = table.pack(pcall(originalFn, ...))
+        cam.CFrame = savedCFrame
+        if results[1] then
+            return table.unpack(results, 2, results.n)
+        end
+        error(results[2])
+    end
+end
+
+local function snapHookTool(tool)
+    local okConnections, connections = pcall(function()
+        return getconnections(tool.Activated)
+    end)
+    if not okConnections or type(connections) ~= "table" then
+        return
+    end
+    for _, connection in ipairs(connections) do
+        local fn = connection.Function
+        if type(fn) == "function" and not snapHooked[fn] then
+            local wrapper = snapMakeWrapper(fn)
+            local okHook, original = pcall(function()
+                return hookfunction(fn, wrapper)
+            end)
+            if okHook then
+                snapHooked[fn] = wrapper
+                snapOriginals[wrapper] = original
+            end
+        end
+    end
+end
+
+local function snapScanTools()
+    local character = localPlayer.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                snapHookTool(child)
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") then
+                snapHookTool(child)
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
 -- Menu GUI
 -- ---------------------------------------------------------------------------
 
@@ -523,7 +701,7 @@ menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerG
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
-mainFrame.Size = UDim2.fromOffset(280, 330)
+mainFrame.Size = UDim2.fromOffset(280, 430)
 mainFrame.Position = UDim2.fromOffset(24, 120)
 mainFrame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 mainFrame.BackgroundTransparency = 0.05
@@ -578,7 +756,7 @@ bodyFrame.BackgroundTransparency = 1
 bodyFrame.BorderSizePixel = 0
 bodyFrame.Parent = mainFrame
 
-local EXPANDED_HEIGHT = 330
+local EXPANDED_HEIGHT = 430
 local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -757,22 +935,37 @@ end, function(value)
         godRemoveForceField()
     end
 end)
+makeToggle(156, "Wall Shoot (V)", function()
+    return S.wall
+end, function(value)
+    S.wall = value
+    if not value then
+        wallRestoreAll()
+    else
+        wallScan()
+    end
+end)
+makeToggle(192, "Silent Aim (T)", function()
+    return S.silent
+end, function(value)
+    S.silent = value
+end)
 
-makeSlider(160, "Aim FOV", 50, 400, function()
+makeSlider(228, "Aim FOV", 50, 400, function()
     return S.aimFov
 end, function(value)
     S.aimFov = math.floor(value + 0.5)
 end, function(value)
     return tostring(math.floor(value))
 end)
-makeSlider(200, "Aim smoothing", 0.05, 1, function()
+makeSlider(268, "Aim smoothing", 0.05, 1, function()
     return S.aimSmooth
 end, function(value)
     S.aimSmooth = value
 end, function(value)
     return string.format("%.2f", value)
 end)
-makeSlider(240, "Fly speed", 10, 300, function()
+makeSlider(308, "Fly speed", 10, 300, function()
     return S.flySpeed
 end, function(value)
     S.flySpeed = math.floor(value + 0.5)
@@ -783,13 +976,24 @@ end)
 local hintsLabel = Instance.new("TextLabel")
 hintsLabel.BackgroundTransparency = 1
 hintsLabel.Size = UDim2.fromOffset(248, 16)
-hintsLabel.Position = UDim2.fromOffset(16, 272)
+hintsLabel.Position = UDim2.fromOffset(16, 350)
 hintsLabel.Font = Enum.Font.Code
 hintsLabel.TextSize = 11
 hintsLabel.TextColor3 = Color3.fromRGB(130, 130, 140)
 hintsLabel.TextXAlignment = Enum.TextXAlignment.Left
 hintsLabel.Text = "Insert=menu  RShift=ESP  F=fly  G=godmode"
 hintsLabel.Parent = bodyFrame
+
+local hintsLabel2 = Instance.new("TextLabel")
+hintsLabel2.BackgroundTransparency = 1
+hintsLabel2.Size = UDim2.fromOffset(248, 16)
+hintsLabel2.Position = UDim2.fromOffset(16, 366)
+hintsLabel2.Font = Enum.Font.Code
+hintsLabel2.TextSize = 11
+hintsLabel2.TextColor3 = Color3.fromRGB(130, 130, 140)
+hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
+hintsLabel2.Text = "CapsLock=aim(hold)  V=wallshoot  T=silent"
+hintsLabel2.Parent = bodyFrame
 
 -- ---------------------------------------------------------------------------
 -- Key toggles + heartbeat (godmode apply + periodic menu refresh)
@@ -820,12 +1024,35 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if not S.god then
             godRemoveForceField()
         end
+    elseif input.KeyCode == Enum.KeyCode.V then
+        S.wall = not S.wall
+        if not S.wall then
+            wallRestoreAll()
+        else
+            wallScan()
+        end
+    elseif input.KeyCode == Enum.KeyCode.T then
+        S.silent = not S.silent
     end
 end))
 
 local heartbeatElapsed = 0
+local wallElapsed = 0
+local snapElapsed = 0
 track(RunService.Heartbeat:Connect(function(dt)
     heartbeatElapsed += dt
+    wallElapsed += dt
+    snapElapsed += dt
+    if wallElapsed >= 1 then
+        wallElapsed = 0
+        if S.wall then
+            wallScan()
+        end
+    end
+    if snapElapsed >= 0.75 then
+        snapElapsed = 0
+        snapScanTools()
+    end
     if heartbeatElapsed >= 0.15 then
         heartbeatElapsed = 0
         if S.god then
@@ -861,6 +1088,16 @@ local function cleanup()
     disconnectAll()
     flyReleaseCurrent()
     godRemoveForceField()
+    wallRestoreAll()
+    for wrapper, original in pairs(snapOriginals) do
+        if type(original) == "function" then
+            pcall(function()
+                hookfunction(wrapper, original)
+            end)
+        end
+    end
+    table.clear(snapOriginals)
+    table.clear(snapHooked)
     local toDestroy = {}
     for player in pairs(espEntries) do
         table.insert(toDestroy, player)
@@ -891,4 +1128,8 @@ end)
 RunService:BindToRenderStep("RBX_LUAU_MCP_MENU_ESP", Enum.RenderPriority.Camera.Value + 1, espRender)
 RunService:BindToRenderStep("RBX_LUAU_MCP_MENU_AIM", Enum.RenderPriority.Camera.Value + 1, aimRenderStep)
 RunService:BindToRenderStep("RBX_LUAU_MCP_MENU_FLY", Enum.RenderPriority.Camera.Value + 1, flyRenderStep)
+if S.wall then
+    wallScan()
+end
+snapScanTools()
 refreshMenu()
