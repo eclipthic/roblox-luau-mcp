@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# local bridge secret - never commit
+data/bridge-token.txt
+# regenerable snapshot: python fetch_api_dump.py
+data/API-Dump.json.gz
+data/API-Dump.meta.json

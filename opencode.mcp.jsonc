@@ -1,0 +1,18 @@
+{
+  // OpenCode V2: local MCP server over stdio (see README.md).
+  // After saving, restart OpenCode. Then run the bridge loader once in Xeno:
+  //   loadstring(game:HttpGet("http://127.0.0.1:8393/bridge.luau"))()
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "roblox-luau": {
+        "type": "local",
+        "command": [
+          "python",
+          "C:\\Users\\user\\Desktop\\README\\roblox_luau_mcp\\server.py"
+        ],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
