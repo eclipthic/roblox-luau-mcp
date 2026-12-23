@@ -19,6 +19,7 @@ for _, key in ipairs({
     "RBX_LUAU_MCP_GODMODE_Cleanup",
     "RBX_LUAU_MCP_WALLSHOOT_Cleanup",
     "RBX_LUAU_MCP_SNAPFIRE_Cleanup",
+    "RBX_LUAU_MCP_AMMO_Cleanup",
 }) do
     if type(shared[key]) == "function" then
         pcall(shared[key])
@@ -38,6 +39,7 @@ local S = {
     god = false,
     wall = true,
     silent = true,
+    ammo = true,
     aimFov = 180,
     aimSmooth = 0.25,
     flySpeed = 60,
@@ -690,6 +692,147 @@ local function snapScanTools()
 end
 
 -- ---------------------------------------------------------------------------
+-- Ammo + Rapid Fire (attribute/value spoof per Tool + Activate macro on guns)
+-- Server-validated ammo/fire-rate overrides this; best-effort client-side.
+-- ---------------------------------------------------------------------------
+
+local AMMO_GUN_NAMES = {
+    Revolver = true,
+    Sniper = true,
+    Minigun = true,
+    Handgun = true,
+    ["Assault Rifle"] = true,
+    ["Burst Rifle"] = true,
+    Uzi = true,
+    Shotgun = true,
+    Shorty = true,
+    ["Energy Pistols"] = true,
+    ["Energy Rifle"] = true,
+    ["Paintball Gun"] = true,
+    Flamethrower = true,
+    Spray = true,
+    Wildcat = true,
+    Exogun = true,
+    ["Freeze Ray"] = true,
+    ["Glass Cannon"] = true,
+    ["Grenade Launcher"] = true,
+}
+
+local ammoOrigAttrs = {}
+local ammoOrigValues = {}
+local ammoLastMacroAt = 0
+
+local function ammoIsAmmoKey(lowerName)
+    return string.find(lowerName, "ammo", 1, true)
+        or string.find(lowerName, "magazine", 1, true)
+        or string.find(lowerName, "reserve", 1, true)
+        or string.find(lowerName, "clip", 1, true)
+        or string.find(lowerName, "bullets", 1, true)
+end
+
+local function ammoSpoofTool(tool)
+    local okAttrs, attrs = pcall(function()
+        return tool:GetAttributes()
+    end)
+    if okAttrs and type(attrs) == "table" then
+        ammoOrigAttrs[tool] = ammoOrigAttrs[tool] or {}
+        for key, value in pairs(attrs) do
+            if type(value) == "number" then
+                local lk = string.lower(tostring(key))
+                local newValue = nil
+                if ammoIsAmmoKey(lk) then
+                    newValue = 9999
+                elseif string.find(lk, "firerate", 1, true) or string.find(lk, "rpm", 1, true) then
+                    newValue = value < 2 and 0.01 or 9999
+                elseif string.find(lk, "cooldown", 1, true) or string.find(lk, "firedelay", 1, true) or lk == "delay" then
+                    newValue = 0.01
+                elseif string.find(lk, "reload", 1, true) and string.find(lk, "time", 1, true) then
+                    newValue = 0.01
+                end
+                if newValue ~= nil and value ~= newValue then
+                    if ammoOrigAttrs[tool][key] == nil then
+                        ammoOrigAttrs[tool][key] = value
+                    end
+                    tool:SetAttribute(key, newValue)
+                end
+            end
+        end
+    end
+    for _, descendant in ipairs(tool:GetDescendants()) do
+        if descendant:IsA("IntValue") or descendant:IsA("NumberValue") then
+            local ln = string.lower(descendant.Name)
+            local newValue = nil
+            if ammoIsAmmoKey(ln) then
+                newValue = 9999
+            elseif string.find(ln, "cooldown", 1, true) then
+                newValue = 0
+            end
+            if newValue ~= nil and descendant.Value ~= newValue then
+                if ammoOrigValues[descendant] == nil then
+                    ammoOrigValues[descendant] = descendant.Value
+                end
+                descendant.Value = newValue
+            end
+        end
+    end
+end
+
+local function ammoRestoreAll()
+    for tool, keys in pairs(ammoOrigAttrs) do
+        if tool.Parent ~= nil then
+            for key, value in pairs(keys) do
+                pcall(function()
+                    tool:SetAttribute(key, value)
+                end)
+            end
+        end
+    end
+    table.clear(ammoOrigAttrs)
+    for valueObject, value in pairs(ammoOrigValues) do
+        if valueObject.Parent ~= nil then
+            pcall(function()
+                valueObject.Value = value
+            end)
+        end
+    end
+    table.clear(ammoOrigValues)
+end
+
+local function ammoCollectTools()
+    local tools = {}
+    local character = localPlayer.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                table.insert(tools, child)
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") then
+                table.insert(tools, child)
+            end
+        end
+    end
+    return tools
+end
+
+local function ammoEquippedGun()
+    local character = localPlayer.Character
+    if not character then
+        return nil
+    end
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Tool") and AMMO_GUN_NAMES[child.Name] then
+            return child
+        end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
 -- Menu GUI
 -- ---------------------------------------------------------------------------
 
@@ -701,7 +844,7 @@ menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerG
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
-mainFrame.Size = UDim2.fromOffset(280, 430)
+mainFrame.Size = UDim2.fromOffset(280, 455)
 mainFrame.Position = UDim2.fromOffset(24, 120)
 mainFrame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 mainFrame.BackgroundTransparency = 0.05
@@ -756,7 +899,7 @@ bodyFrame.BackgroundTransparency = 1
 bodyFrame.BorderSizePixel = 0
 bodyFrame.Parent = mainFrame
 
-local EXPANDED_HEIGHT = 430
+local EXPANDED_HEIGHT = 455
 local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -950,22 +1093,30 @@ makeToggle(192, "Silent Aim (T)", function()
 end, function(value)
     S.silent = value
 end)
+makeToggle(228, "Ammo+Rapid (H)", function()
+    return S.ammo
+end, function(value)
+    S.ammo = value
+    if not value then
+        ammoRestoreAll()
+    end
+end)
 
-makeSlider(228, "Aim FOV", 50, 400, function()
+makeSlider(264, "Aim FOV", 50, 400, function()
     return S.aimFov
 end, function(value)
     S.aimFov = math.floor(value + 0.5)
 end, function(value)
     return tostring(math.floor(value))
 end)
-makeSlider(268, "Aim smoothing", 0.05, 1, function()
+makeSlider(304, "Aim smoothing", 0.05, 1, function()
     return S.aimSmooth
 end, function(value)
     S.aimSmooth = value
 end, function(value)
     return string.format("%.2f", value)
 end)
-makeSlider(308, "Fly speed", 10, 300, function()
+makeSlider(344, "Fly speed", 10, 300, function()
     return S.flySpeed
 end, function(value)
     S.flySpeed = math.floor(value + 0.5)
@@ -976,7 +1127,7 @@ end)
 local hintsLabel = Instance.new("TextLabel")
 hintsLabel.BackgroundTransparency = 1
 hintsLabel.Size = UDim2.fromOffset(248, 16)
-hintsLabel.Position = UDim2.fromOffset(16, 350)
+hintsLabel.Position = UDim2.fromOffset(16, 386)
 hintsLabel.Font = Enum.Font.Code
 hintsLabel.TextSize = 11
 hintsLabel.TextColor3 = Color3.fromRGB(130, 130, 140)
@@ -987,12 +1138,12 @@ hintsLabel.Parent = bodyFrame
 local hintsLabel2 = Instance.new("TextLabel")
 hintsLabel2.BackgroundTransparency = 1
 hintsLabel2.Size = UDim2.fromOffset(248, 16)
-hintsLabel2.Position = UDim2.fromOffset(16, 366)
+hintsLabel2.Position = UDim2.fromOffset(16, 402)
 hintsLabel2.Font = Enum.Font.Code
 hintsLabel2.TextSize = 11
 hintsLabel2.TextColor3 = Color3.fromRGB(130, 130, 140)
 hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
-hintsLabel2.Text = "CapsLock=aim(hold)  V=wallshoot  T=silent"
+hintsLabel2.Text = "CapsLock=aim(hold)  V=wallshoot  T=silent  H=ammo"
 hintsLabel2.Parent = bodyFrame
 
 -- ---------------------------------------------------------------------------
@@ -1033,16 +1184,23 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
         end
     elseif input.KeyCode == Enum.KeyCode.T then
         S.silent = not S.silent
+    elseif input.KeyCode == Enum.KeyCode.H then
+        S.ammo = not S.ammo
+        if not S.ammo then
+            ammoRestoreAll()
+        end
     end
 end))
 
 local heartbeatElapsed = 0
 local wallElapsed = 0
 local snapElapsed = 0
+local ammoElapsed = 0
 track(RunService.Heartbeat:Connect(function(dt)
     heartbeatElapsed += dt
     wallElapsed += dt
     snapElapsed += dt
+    ammoElapsed += dt
     if wallElapsed >= 1 then
         wallElapsed = 0
         if S.wall then
@@ -1052,6 +1210,28 @@ track(RunService.Heartbeat:Connect(function(dt)
     if snapElapsed >= 0.75 then
         snapElapsed = 0
         snapScanTools()
+    end
+    if ammoElapsed >= 0.25 then
+        ammoElapsed = 0
+        if S.ammo then
+            for _, tool in ipairs(ammoCollectTools()) do
+                ammoSpoofTool(tool)
+            end
+        end
+    end
+    if S.ammo and not UserInputService:GetFocusedTextBox() then
+        if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+            local gun = ammoEquippedGun()
+            if gun then
+                local now = os.clock()
+                if now - ammoLastMacroAt >= 0.045 then
+                    ammoLastMacroAt = now
+                    pcall(function()
+                        gun:Activate()
+                    end)
+                end
+            end
+        end
     end
     if heartbeatElapsed >= 0.15 then
         heartbeatElapsed = 0
@@ -1089,6 +1269,7 @@ local function cleanup()
     flyReleaseCurrent()
     godRemoveForceField()
     wallRestoreAll()
+    ammoRestoreAll()
     for wrapper, original in pairs(snapOriginals) do
         if type(original) == "function" then
             pcall(function()
