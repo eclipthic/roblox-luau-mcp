@@ -1,0 +1,845 @@
+-- Roblox Luau Helper MCP: Sniper Arena rage menu (ESP + aim + autofire + ammo)
+-- Beautiful draggable menu (Insert toggles). ESP is a passive Drawing overlay.
+-- Aimbot: hold CapsLock -> snap to nearest enemy head in FOV.
+-- AutoFire: while CapsLock held and target locked/centered with LOS, the cheat
+-- fires by itself (triple Tool:Activate() bursts, 10ms tick). No movement
+-- mods: no WalkSpeed, fly, teleport, or noclip (custom CFrame replication).
+-- Ammo spoof: generic attribute/value spoof on Tools, restored on cleanup.
+-- Server validation (ByteNet/Replica) may cap fire rate/ammo regardless.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local localPlayer = Players.LocalPlayer
+
+local function sharedEnv()
+    if type(getgenv) == "function" then
+        return getgenv()
+    end
+    return _G
+end
+local shared = sharedEnv()
+for _, key in ipairs({
+    "RBX_LUAU_MCP_SNIPERMENU_Cleanup",
+    "RBX_LUAU_MCP_SNIPERRAGE_Cleanup",
+    "RBX_LUAU_MCP_MENU_Cleanup",
+    "RBX_LUAU_MCP_ESP_Cleanup",
+    "RBX_LUAU_MCP_AIMBOT_Cleanup",
+    "RBX_LUAU_MCP_FLY_Cleanup",
+    "RBX_LUAU_MCP_GODMODE_Cleanup",
+    "RBX_LUAU_MCP_AMMO_Cleanup",
+}) do
+    if type(shared[key]) == "function" then
+        pcall(shared[key])
+    end
+end
+
+if Drawing == nil or type(Drawing.new) ~= "function" then
+    error("Drawing library unavailable in this executor; sniper menu cannot start", 0)
+end
+
+local S = {
+    esp = true,
+    aim = true,
+    autofire = true,
+    ammo = true,
+    fov = 450,
+    smooth = 0.85,
+}
+
+local ESP_MAX_DISTANCE = 2000
+local AIM_MAX_DISTANCE = 2500
+local TEAM_CHECK = true
+local AUTOFIRE_CENTER_PX = 30
+
+local cleaned = false
+local conns = {}
+local windowFocused = true
+local espEntries = {}
+local lockedPlayer = nil
+local nextFireAt = 0
+local origAttrs = {}
+local origValues = {}
+
+local function track(conn)
+    table.insert(conns, conn)
+    return conn
+end
+
+local function isTeammate(player)
+    return TEAM_CHECK and player.Team ~= nil and player.Team == localPlayer.Team
+end
+
+local function targetPartOf(character)
+    if not character then
+        return nil
+    end
+    return character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+end
+
+local function aliveCharacter(player)
+    local character = player.Character
+    if not character then
+        return nil, nil
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then
+        return nil, nil
+    end
+    local part = targetPartOf(character)
+    if not part then
+        return nil, nil
+    end
+    return character, part
+end
+
+local function hasLineOfSight(targetCharacter, targetPosition, cam)
+    local origin = cam.CFrame.Position
+    local delta = targetPosition - origin
+    if delta.Magnitude < 0.001 then
+        return true
+    end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    local localCharacter = localPlayer.Character
+    if localCharacter then
+        params.FilterDescendantsInstances = { localCharacter }
+    else
+        params.FilterDescendantsInstances = {}
+    end
+    local result = workspace:Raycast(origin, delta, params)
+    if not result or not result.Instance then
+        return true
+    end
+    return result.Instance:IsDescendantOf(targetCharacter)
+end
+
+-- ESP (Drawing, passive) ------------------------------------------------------
+
+local function destroyDrawing(drawing)
+    pcall(function()
+        drawing:Remove()
+    end)
+end
+
+local function espCreateEntry()
+    local square = Drawing.new("Square")
+    square.Visible = false
+    square.Color = Color3.fromRGB(255, 70, 70)
+    square.Thickness = 1
+    square.Filled = false
+    local nameText = Drawing.new("Text")
+    nameText.Visible = false
+    nameText.Center = true
+    nameText.Outline = true
+    nameText.Size = 14
+    nameText.Color = Color3.fromRGB(255, 70, 70)
+    local infoText = Drawing.new("Text")
+    infoText.Visible = false
+    infoText.Center = true
+    infoText.Outline = true
+    infoText.Size = 13
+    infoText.Color = Color3.fromRGB(255, 255, 255)
+    return { square = square, name = nameText, info = infoText }
+end
+
+local function espHide(entry)
+    entry.square.Visible = false
+    entry.name.Visible = false
+    entry.info.Visible = false
+end
+
+local function espRefresh()
+    local seen = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and not isTeammate(player) and player.Character then
+            if not espEntries[player] then
+                espEntries[player] = espCreateEntry()
+            end
+            seen[player] = true
+        end
+    end
+    local stale = {}
+    for player in pairs(espEntries) do
+        if not seen[player] then
+            table.insert(stale, player)
+        end
+    end
+    for _, player in ipairs(stale) do
+        local entry = espEntries[player]
+        destroyDrawing(entry.square)
+        destroyDrawing(entry.name)
+        destroyDrawing(entry.info)
+        espEntries[player] = nil
+    end
+end
+
+local function espRender(cam)
+    if not S.esp then
+        return
+    end
+    for player, entry in pairs(espEntries) do
+        local character, part = aliveCharacter(player)
+        if not character or not part then
+            espHide(entry)
+            continue
+        end
+        local root = character:FindFirstChild("HumanoidRootPart") or part
+        local distance = (cam.CFrame.Position - root.Position).Magnitude
+        if distance > ESP_MAX_DISTANCE then
+            espHide(entry)
+            continue
+        end
+        local topScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, 0.7, 0))
+        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 2.9, 0))
+        if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
+            espHide(entry)
+            continue
+        end
+        local height = math.abs(bottomScreen.Y - topScreen.Y)
+        if height < 4 then
+            espHide(entry)
+            continue
+        end
+        local width = math.clamp(height * 0.55, 8, 2000)
+        local left = topScreen.X - width * 0.5
+        local topY = math.min(topScreen.Y, bottomScreen.Y)
+        local centerX = left + width * 0.5
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        entry.square.Position = Vector2.new(left, topY)
+        entry.square.Size = Vector2.new(width, height)
+        entry.square.Visible = true
+        entry.name.Text = player.DisplayName
+        entry.name.Position = Vector2.new(centerX, topY - 18)
+        entry.name.Visible = true
+        entry.info.Text = string.format("%dm | %d HP", math.floor(distance + 0.5), humanoid and math.floor(humanoid.Health + 0.5) or 0)
+        entry.info.Position = Vector2.new(centerX, topY + height + 3)
+        entry.info.Visible = true
+    end
+end
+
+local function espHideAll()
+    for _, entry in pairs(espEntries) do
+        espHide(entry)
+    end
+end
+
+-- Ammo / fire-rate attribute spoof --------------------------------------------
+
+local function isAmmoKey(lowerName)
+    return string.find(lowerName, "ammo", 1, true)
+        or string.find(lowerName, "magazine", 1, true)
+        or string.find(lowerName, "reserve", 1, true)
+        or string.find(lowerName, "clip", 1, true)
+        or string.find(lowerName, "bullets", 1, true)
+end
+
+local function spoofTool(tool)
+    local okAttrs, attrs = pcall(function()
+        return tool:GetAttributes()
+    end)
+    if okAttrs and type(attrs) == "table" then
+        origAttrs[tool] = origAttrs[tool] or {}
+        for key, value in pairs(attrs) do
+            if type(value) == "number" then
+                local lk = string.lower(tostring(key))
+                local newValue = nil
+                if isAmmoKey(lk) then
+                    newValue = 9999
+                elseif string.find(lk, "firerate", 1, true) or string.find(lk, "rpm", 1, true) then
+                    newValue = value < 2 and 0.01 or 9999
+                elseif string.find(lk, "cooldown", 1, true) or string.find(lk, "firedelay", 1, true) or lk == "delay" then
+                    newValue = 0.01
+                elseif string.find(lk, "reload", 1, true) and string.find(lk, "time", 1, true) then
+                    newValue = 0.01
+                end
+                if newValue ~= nil and value ~= newValue then
+                    if origAttrs[tool][key] == nil then
+                        origAttrs[tool][key] = value
+                    end
+                    tool:SetAttribute(key, newValue)
+                end
+            end
+        end
+    end
+    for _, descendant in ipairs(tool:GetDescendants()) do
+        if descendant:IsA("IntValue") or descendant:IsA("NumberValue") then
+            local ln = string.lower(descendant.Name)
+            local newValue = nil
+            if isAmmoKey(ln) then
+                newValue = 9999
+            elseif string.find(ln, "cooldown", 1, true) then
+                newValue = 0
+            end
+            if newValue ~= nil and descendant.Value ~= newValue then
+                if origValues[descendant] == nil then
+                    origValues[descendant] = descendant.Value
+                end
+                descendant.Value = newValue
+            end
+        end
+    end
+end
+
+local function restoreSpoof()
+    for tool, keys in pairs(origAttrs) do
+        if tool.Parent ~= nil then
+            for key, value in pairs(keys) do
+                pcall(function()
+                    tool:SetAttribute(key, value)
+                end)
+            end
+        end
+    end
+    table.clear(origAttrs)
+    for valueObject, value in pairs(origValues) do
+        if valueObject.Parent ~= nil then
+            pcall(function()
+                valueObject.Value = value
+            end)
+        end
+    end
+    table.clear(origValues)
+end
+
+local function collectTools()
+    local tools = {}
+    local character = localPlayer.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                table.insert(tools, child)
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") then
+                table.insert(tools, child)
+            end
+        end
+    end
+    return tools
+end
+
+local function equippedTool()
+    local character = localPlayer.Character
+    if not character then
+        return nil
+    end
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Tool") then
+            return child
+        end
+    end
+    return nil
+end
+
+-- Aim + autofire ---------------------------------------------------------------
+
+local function acquireLock()
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return nil, nil, nil, nil
+    end
+    local viewport = cam.ViewportSize
+    local centerX = viewport.X * 0.5
+    local centerY = viewport.Y * 0.5
+    local bestPlayer = nil
+    local bestPart = nil
+    local bestScreen = nil
+    local bestScore = math.huge
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and not isTeammate(player) then
+            local character, part = aliveCharacter(player)
+            if character and part then
+                local distance = (cam.CFrame.Position - part.Position).Magnitude
+                if distance <= AIM_MAX_DISTANCE then
+                    local screenPosition, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and screenPosition.Z > 0 then
+                        local dx = screenPosition.X - centerX
+                        local dy = screenPosition.Y - centerY
+                        local score = math.sqrt(dx * dx + dy * dy)
+                        if score <= S.fov and score < bestScore then
+                            bestScore = score
+                            bestPlayer = player
+                            bestPart = part
+                            bestScreen = screenPosition
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPlayer, bestPart, bestScreen, cam
+end
+
+local function lockedValid(cam)
+    if not lockedPlayer then
+        return nil, nil, nil
+    end
+    if isTeammate(lockedPlayer) then
+        return nil, nil, nil
+    end
+    local character, part = aliveCharacter(lockedPlayer)
+    if not character or not part then
+        return nil, nil, nil
+    end
+    if (cam.CFrame.Position - part.Position).Magnitude > AIM_MAX_DISTANCE then
+        return nil, nil, nil
+    end
+    local screenPosition, onScreen = cam:WorldToViewportPoint(part.Position)
+    if not onScreen or screenPosition.Z <= 0 then
+        return nil, nil, nil
+    end
+    local viewport = cam.ViewportSize
+    local dx = screenPosition.X - viewport.X * 0.5
+    local dy = screenPosition.Y - viewport.Y * 0.5
+    if math.sqrt(dx * dx + dy * dy) > S.fov * 1.5 then
+        return nil, nil, nil
+    end
+    return character, part, screenPosition
+end
+
+local function rageRenderStep(dt)
+    local cam = workspace.CurrentCamera
+    if S.esp and cam then
+        espRender(cam)
+    end
+    if not S.aim or not cam or not windowFocused then
+        lockedPlayer = nil
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        lockedPlayer = nil
+        return
+    end
+    if not UserInputService:IsKeyDown(Enum.KeyCode.CapsLock) then
+        lockedPlayer = nil
+        return
+    end
+
+    local character, part, screenPosition = lockedValid(cam)
+    if not character then
+        local acquiredPlayer, acquiredPart, acquiredScreen = acquireLock()
+        if not acquiredPlayer then
+            lockedPlayer = nil
+            return
+        end
+        lockedPlayer = acquiredPlayer
+        part = acquiredPart
+        screenPosition = acquiredScreen
+        character = acquiredPlayer.Character
+    end
+
+    local camPosition = cam.CFrame.Position
+    local targetPosition = part.Position
+    if (targetPosition - camPosition).Magnitude < 0.001 then
+        return
+    end
+    local desired = CFrame.lookAt(camPosition, targetPosition)
+    local smooth = math.clamp(S.smooth, 0, 1)
+    local alpha = 1 - (1 - smooth) ^ (dt * 60)
+    alpha = math.clamp(alpha, 0, 1)
+    cam.CFrame = cam.CFrame:Lerp(desired, alpha)
+
+    -- The cheat shoots by itself: triple Activate bursts, 10ms tick,
+    -- only when the locked target is centered and line-of-sight is clear.
+    if S.autofire then
+        local viewport = cam.ViewportSize
+        local dx = screenPosition.X - viewport.X * 0.5
+        local dy = screenPosition.Y - viewport.Y * 0.5
+        if math.sqrt(dx * dx + dy * dy) <= AUTOFIRE_CENTER_PX then
+            local now = os.clock()
+            if now >= nextFireAt and hasLineOfSight(character, targetPosition, cam) then
+                local tool = equippedTool()
+                if tool then
+                    nextFireAt = now + 0.01
+                    for _ = 1, 3 do
+                        pcall(function()
+                            tool:Activate()
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Menu GUI ---------------------------------------------------------------------
+
+local menuGui = Instance.new("ScreenGui")
+menuGui.Name = "RBX_LUAU_MCP_SniperMenu"
+menuGui.ResetOnSpawn = false
+menuGui.DisplayOrder = 3000
+menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerGui
+
+local ACCENT = Color3.fromRGB(124, 77, 255)
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "Main"
+mainFrame.Size = UDim2.fromOffset(280, 330)
+mainFrame.Position = UDim2.fromOffset(24, 120)
+mainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+mainFrame.BackgroundTransparency = 0.05
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = menuGui
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = mainFrame
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = ACCENT
+mainStroke.Thickness = 2
+mainStroke.Parent = mainFrame
+
+local titleBar = Instance.new("Frame")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 36)
+titleBar.BackgroundColor3 = Color3.fromRGB(30, 24, 48)
+titleBar.BorderSizePixel = 0
+titleBar.Active = true
+titleBar.Parent = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.BackgroundTransparency = 1
+titleLabel.Size = UDim2.new(1, -44, 1, 0)
+titleLabel.Position = UDim2.fromOffset(12, 0)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 15
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Text = "SNIPER RAGE"
+titleLabel.Parent = titleBar
+
+local minimizeButton = Instance.new("TextButton")
+minimizeButton.Name = "Minimize"
+minimizeButton.Size = UDim2.fromOffset(34, 36)
+minimizeButton.Position = UDim2.new(1, -34, 0, 0)
+minimizeButton.BackgroundTransparency = 1
+minimizeButton.Font = Enum.Font.GothamBold
+minimizeButton.TextSize = 18
+minimizeButton.TextColor3 = Color3.fromRGB(200, 190, 255)
+minimizeButton.Text = "-"
+minimizeButton.AutoButtonColor = false
+minimizeButton.Parent = titleBar
+
+local bodyFrame = Instance.new("Frame")
+bodyFrame.Name = "Body"
+bodyFrame.Size = UDim2.new(1, 0, 1, -36)
+bodyFrame.Position = UDim2.fromOffset(0, 36)
+bodyFrame.BackgroundTransparency = 1
+bodyFrame.BorderSizePixel = 0
+bodyFrame.Parent = mainFrame
+
+local EXPANDED_HEIGHT = 330
+local minimized = false
+track(minimizeButton.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    bodyFrame.Visible = not minimized
+    mainFrame.Size = UDim2.fromOffset(280, minimized and 36 or EXPANDED_HEIGHT)
+    minimizeButton.Text = minimized and "+" or "-"
+end))
+
+local draggingWindow = false
+local dragStartPos = nil
+local frameStartPos = nil
+track(titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingWindow = true
+        dragStartPos = input.Position
+        frameStartPos = mainFrame.Position
+    end
+end))
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingWindow = false
+    end
+end))
+track(UserInputService.InputChanged:Connect(function(input)
+    if draggingWindow and input.UserInputType == Enum.UserInputType.MouseMovement and dragStartPos and frameStartPos then
+        local deltaX = input.Position.X - dragStartPos.X
+        local deltaY = input.Position.Y - dragStartPos.Y
+        mainFrame.Position = UDim2.new(
+            frameStartPos.X.Scale,
+            frameStartPos.X.Offset + deltaX,
+            frameStartPos.Y.Scale,
+            frameStartPos.Y.Offset + deltaY
+        )
+    end
+end))
+
+local menuUpdaters = {}
+
+local function refreshMenu()
+    for _, updater in ipairs(menuUpdaters) do
+        updater()
+    end
+end
+
+local function makeToggle(yOffset, labelText, getState, setState)
+    local button = Instance.new("TextButton")
+    button.Name = labelText
+    button.Size = UDim2.fromOffset(248, 30)
+    button.Position = UDim2.fromOffset(16, yOffset)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 13
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.AutoButtonColor = false
+    button.Text = labelText
+    button.Parent = bodyFrame
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = button
+    local function update()
+        local on = getState() == true
+        button.BackgroundColor3 = on and ACCENT or Color3.fromRGB(52, 52, 62)
+        button.Text = labelText .. (on and "  [ON]" or "  [OFF]")
+    end
+    track(button.MouseButton1Click:Connect(function()
+        setState(not getState())
+        update()
+    end))
+    table.insert(menuUpdaters, update)
+    update()
+    return button
+end
+
+local function makeSlider(yOffset, labelText, minimum, maximum, getValue, setValue, formatValue)
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.fromOffset(248, 16)
+    label.Position = UDim2.fromOffset(16, yOffset)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 12
+    label.TextColor3 = Color3.fromRGB(195, 195, 210)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Text = labelText
+    label.Parent = bodyFrame
+
+    local trackFrame = Instance.new("Frame")
+    trackFrame.Name = labelText .. "Track"
+    trackFrame.Size = UDim2.fromOffset(248, 14)
+    trackFrame.Position = UDim2.fromOffset(16, yOffset + 18)
+    trackFrame.BackgroundColor3 = Color3.fromRGB(50, 50, 62)
+    trackFrame.BorderSizePixel = 0
+    trackFrame.Active = true
+    trackFrame.Parent = bodyFrame
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(0, 7)
+    trackCorner.Parent = trackFrame
+
+    local knob = Instance.new("Frame")
+    knob.Name = "Knob"
+    knob.Size = UDim2.fromOffset(16, 14)
+    knob.BackgroundColor3 = ACCENT
+    knob.BorderSizePixel = 0
+    knob.Parent = trackFrame
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(0, 7)
+    knobCorner.Parent = knob
+
+    local function alphaFromValue(value)
+        return math.clamp((value - minimum) / math.max(0.0001, maximum - minimum), 0, 1)
+    end
+
+    local function update()
+        local value = getValue()
+        label.Text = labelText .. ": " .. formatValue(value)
+        local trackWidth = trackFrame.AbsoluteSize.X
+        if trackWidth > 16 then
+            knob.Position = UDim2.fromOffset(math.floor(alphaFromValue(value) * (trackWidth - 16)), 0)
+        end
+    end
+
+    local draggingSlider = false
+    local function applyInput(input)
+        local trackWidth = trackFrame.AbsoluteSize.X
+        if trackWidth <= 0 then
+            return
+        end
+        local alpha = math.clamp((input.Position.X - trackFrame.AbsolutePosition.X) / trackWidth, 0, 1)
+        setValue(minimum + alpha * (maximum - minimum))
+        update()
+    end
+    track(trackFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingSlider = true
+            applyInput(input)
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if draggingSlider and input.UserInputType == Enum.UserInputType.MouseMovement then
+            applyInput(input)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingSlider = false
+        end
+    end))
+
+    table.insert(menuUpdaters, update)
+    task.defer(update)
+    return trackFrame
+end
+
+makeToggle(12, "ESP", function()
+    return S.esp
+end, function(value)
+    S.esp = value
+    if not value then
+        espHideAll()
+    end
+end)
+makeToggle(48, "Aimbot (CapsLock)", function()
+    return S.aim
+end, function(value)
+    S.aim = value
+end)
+makeToggle(84, "AutoFire (self-shoot)", function()
+    return S.autofire
+end, function(value)
+    S.autofire = value
+end)
+makeToggle(120, "Ammo Spoof", function()
+    return S.ammo
+end, function(value)
+    S.ammo = value
+    if not value then
+        restoreSpoof()
+    end
+end)
+
+makeSlider(160, "Aim FOV", 100, 1200, function()
+    return S.fov
+end, function(value)
+    S.fov = math.floor(value + 0.5)
+end, function(value)
+    return tostring(math.floor(value))
+end)
+makeSlider(200, "Snap smooth", 0.05, 1, function()
+    return S.smooth
+end, function(value)
+    S.smooth = value
+end, function(value)
+    return string.format("%.2f", value)
+end)
+
+local hintsLabel = Instance.new("TextLabel")
+hintsLabel.BackgroundTransparency = 1
+hintsLabel.Size = UDim2.fromOffset(248, 16)
+hintsLabel.Position = UDim2.fromOffset(16, 244)
+hintsLabel.Font = Enum.Font.Gotham
+hintsLabel.TextSize = 11
+hintsLabel.TextColor3 = Color3.fromRGB(140, 140, 155)
+hintsLabel.TextXAlignment = Enum.TextXAlignment.Left
+hintsLabel.Text = "Insert=menu  RShift=ESP"
+hintsLabel.Parent = bodyFrame
+
+local hintsLabel2 = Instance.new("TextLabel")
+hintsLabel2.BackgroundTransparency = 1
+hintsLabel2.Size = UDim2.fromOffset(248, 16)
+hintsLabel2.Position = UDim2.fromOffset(16, 260)
+hintsLabel2.Font = Enum.Font.Gotham
+hintsLabel2.TextSize = 11
+hintsLabel2.TextColor3 = Color3.fromRGB(140, 140, 155)
+hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
+hintsLabel2.Text = "Hold CapsLock = aim + self-fire"
+hintsLabel2.Parent = bodyFrame
+
+-- Wiring -----------------------------------------------------------------------
+
+track(UserInputService.WindowFocused:Connect(function()
+    windowFocused = true
+end))
+track(UserInputService.WindowFocusReleased:Connect(function()
+    windowFocused = false
+end))
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.KeyCode == Enum.KeyCode.Insert then
+        if not UserInputService:GetFocusedTextBox() then
+            menuGui.Enabled = not menuGui.Enabled
+        end
+        return
+    end
+    if gameProcessed then
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        return
+    end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        S.esp = not S.esp
+        if not S.esp then
+            espHideAll()
+        end
+    end
+end))
+
+local refreshElapsed = 0
+local spoofElapsed = 0
+local menuElapsed = 0
+track(RunService.Heartbeat:Connect(function(dt)
+    refreshElapsed += dt
+    spoofElapsed += dt
+    menuElapsed += dt
+    if refreshElapsed >= 1 then
+        refreshElapsed = 0
+        espRefresh()
+    end
+    if spoofElapsed >= 0.5 then
+        spoofElapsed = 0
+        if S.ammo then
+            for _, tool in ipairs(collectTools()) do
+                spoofTool(tool)
+            end
+        end
+    end
+    if menuElapsed >= 0.15 then
+        menuElapsed = 0
+        refreshMenu()
+    end
+end))
+
+local function cleanup()
+    if cleaned then
+        return
+    end
+    cleaned = true
+    S.esp = false
+    S.aim = false
+    S.autofire = false
+    S.ammo = false
+    lockedPlayer = nil
+    windowFocused = false
+    pcall(function()
+        RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU")
+    end)
+    for _, conn in ipairs(conns) do
+        conn:Disconnect()
+    end
+    table.clear(conns)
+    for _, entry in pairs(espEntries) do
+        destroyDrawing(entry.square)
+        destroyDrawing(entry.name)
+        destroyDrawing(entry.info)
+    end
+    table.clear(espEntries)
+    restoreSpoof()
+    menuGui:Destroy()
+    if shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup == cleanup then
+        shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup = nil
+    end
+end
+
+shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup = cleanup
+pcall(function()
+    RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU")
+end)
+espRefresh()
+RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU", Enum.RenderPriority.Camera.Value + 1, rageRenderStep)
+refreshMenu()
