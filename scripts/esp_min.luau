@@ -15,8 +15,22 @@ local function sharedEnv()
     return _G
 end
 local shared = sharedEnv()
-if type(shared.RBX_LUAU_MCP_ESPMIN_Cleanup) == "function" then
-    pcall(shared.RBX_LUAU_MCP_ESPMIN_Cleanup)
+for _, key in ipairs({
+    "RBX_LUAU_MCP_ESPMIN_Cleanup",
+    "RBX_LUAU_MCP_SNIPERMENU_Cleanup",
+    "RBX_LUAU_MCP_SNIPERRAGE_Cleanup",
+    "RBX_LUAU_MCP_MENU_Cleanup",
+    "RBX_LUAU_MCP_ESP_Cleanup",
+    "RBX_LUAU_MCP_AIMBOT_Cleanup",
+    "RBX_LUAU_MCP_FLY_Cleanup",
+    "RBX_LUAU_MCP_GODMODE_Cleanup",
+    "RBX_LUAU_MCP_AMMO_Cleanup",
+    "RBX_LUAU_MCP_SABESP_Cleanup",
+    "RBX_LUAU_MCP_WORDSOLVER_Cleanup",
+}) do
+    if type(shared[key]) == "function" then
+        pcall(shared[key])
+    end
 end
 
 if Drawing == nil or type(Drawing.new) ~= "function" then
