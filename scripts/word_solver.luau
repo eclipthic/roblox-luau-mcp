@@ -1,8 +1,9 @@
--- Roblox Luau Helper MCP: Word Hunt solver overlay (passive, Drawing only)
+-- Roblox Luau Helper MCP: Word Hunt solver overlay (passive, Drawing only) v2
 -- Reads the letter grid (PuzzleGrid Cell_r_c TextButtons) and the word list
 -- (WordPanel ScrollingFrame Word_* frames), solves all 8 directions, and draws
--- lines over found words. Writes nothing in the DataModel and fires no
--- remotes/prompts: the player still swipes manually. Toggle: RightShift.
+-- lines over found words. Line endpoints are recomputed from the live cell
+-- GuiObjects every refresh, so zoom/scroll never leaves stale offsets.
+-- Writes nothing in the DataModel and fires no remotes/prompts. Toggle: RightShift.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -28,6 +29,7 @@ local enabled = true
 local cleaned = false
 local conns = {}
 local drawings = {}
+local solutions = {} -- {{word=string, cells={GuiObject,...}, lines={...}, label=Drawing}}
 local lastSignature = nil
 
 local function findGrid()
@@ -52,6 +54,13 @@ local function trim(text)
     return string.match(text, "^%s*(.-)%s*$") or text
 end
 
+local function cellCenter(cell)
+    return Vector2.new(
+        cell.AbsolutePosition.X + cell.AbsoluteSize.X * 0.5,
+        cell.AbsolutePosition.Y + cell.AbsoluteSize.Y * 0.5
+    )
+end
+
 local function clearDrawings()
     for _, drawing in ipairs(drawings) do
         pcall(function()
@@ -59,12 +68,13 @@ local function clearDrawings()
         end)
     end
     table.clear(drawings)
+    table.clear(solutions)
 end
 
 local function scanBoard()
     local grid = findGrid()
     if not grid then
-        return nil, nil, nil
+        return nil, nil
     end
     local cells = {}
     local maxRow = 0
@@ -80,13 +90,7 @@ local function scanBoard()
                         local row = tonumber(rowText)
                         local col = tonumber(colText)
                         if row and col then
-                            local centerX = child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5
-                            local centerY = child.AbsolutePosition.Y + child.AbsoluteSize.Y * 0.5
-                            cells[row .. "," .. col] = {
-                                ch = string.upper(ch),
-                                x = centerX,
-                                y = centerY,
-                            }
+                            cells[row .. "," .. col] = { ch = string.upper(ch), obj = child }
                             if row > maxRow then
                                 maxRow = row
                             end
@@ -100,7 +104,7 @@ local function scanBoard()
         end
     end
     if maxRow == 0 or maxCol == 0 then
-        return nil, nil, nil
+        return nil, nil
     end
 
     local words = {}
@@ -114,7 +118,7 @@ local function scanBoard()
         end
     end
     if #words == 0 then
-        return nil, nil, nil
+        return nil, nil
     end
 
     local signatureParts = {}
@@ -126,11 +130,11 @@ local function scanBoard()
     end
     local signature = table.concat(signatureParts, "") .. "|" .. table.concat(words, ",")
 
-    local solved = {}
     local dirs = {
         { 0, 1 }, { 1, 0 }, { 1, 1 }, { 1, -1 },
         { 0, -1 }, { -1, 0 }, { -1, -1 }, { -1, 1 },
     }
+    local solved = {}
     for _, word in ipairs(words) do
         local foundPath = nil
         for r = 1, maxRow do
@@ -146,7 +150,7 @@ local function scanBoard()
                     for _, dir in ipairs(dirs) do
                         local dr = dir[1]
                         local dc = dir[2]
-                        local path = { startCell }
+                        local path = { startCell.obj }
                         local ok = true
                         for i = 2, #word do
                             local nr = r + dr * (i - 1)
@@ -156,7 +160,7 @@ local function scanBoard()
                                 ok = false
                                 break
                             end
-                            table.insert(path, nextCell)
+                            table.insert(path, nextCell.obj)
                         end
                         if ok then
                             foundPath = path
@@ -167,11 +171,11 @@ local function scanBoard()
             end
         end
         if foundPath then
-            table.insert(solved, { word = word, path = foundPath })
+            table.insert(solved, { word = word, cells = foundPath })
         end
     end
 
-    return signature, solved, cells
+    return signature, solved
 end
 
 local function rebuild()
@@ -183,33 +187,49 @@ local function rebuild()
         end
         return
     end
-    if signature == lastSignature then
-        return
-    end
-    lastSignature = signature
-    clearDrawings()
-    local total = math.max(1, #solved)
-    for index, solution in ipairs(solved) do
-        local color = Color3.fromHSV((index - 1) / total, 0.85, 1)
-        local path = solution.path
-        for i = 1, #path - 1 do
-            local line = Drawing.new("Line")
-            line.From = Vector2.new(path[i].x, path[i].y)
-            line.To = Vector2.new(path[i + 1].x, path[i + 1].y)
-            line.Color = color
-            line.Thickness = 3
-            line.Visible = enabled
-            table.insert(drawings, line)
+    if signature ~= lastSignature then
+        lastSignature = signature
+        clearDrawings()
+        local total = math.max(1, #solved)
+        for index, solution in ipairs(solved) do
+            local color = Color3.fromHSV((index - 1) / total, 0.85, 1)
+            solution.lines = {}
+            for i = 1, #solution.cells - 1 do
+                local line = Drawing.new("Line")
+                line.Color = color
+                line.Thickness = 3
+                line.Visible = enabled
+                table.insert(solution.lines, line)
+                table.insert(drawings, line)
+            end
+            local label = Drawing.new("Text")
+            label.Text = solution.word
+            label.Size = 16
+            label.Center = true
+            label.Outline = true
+            label.Color = color
+            label.Visible = enabled
+            solution.label = label
+            table.insert(drawings, label)
+            table.insert(solutions, solution)
         end
-        local label = Drawing.new("Text")
-        label.Text = solution.word
-        label.Size = 16
-        label.Center = true
-        label.Outline = true
-        label.Color = color
-        label.Position = Vector2.new(path[1].x, path[1].y - 24)
-        label.Visible = enabled
-        table.insert(drawings, label)
+    end
+    -- Always refresh endpoints from live cell positions (zoom/scroll safe):
+    for _, solution in ipairs(solutions) do
+        local path = solution.cells
+        for i = 1, #path - 1 do
+            local line = solution.lines[i]
+            if line then
+                local from = cellCenter(path[i])
+                local to = cellCenter(path[i + 1])
+                line.From = from
+                line.To = to
+            end
+        end
+        if solution.label and path[1] then
+            local start = cellCenter(path[1])
+            solution.label.Position = Vector2.new(start.X, start.Y - 24)
+        end
     end
 end
 
