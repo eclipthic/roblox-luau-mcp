@@ -425,6 +425,20 @@ local function equippedTool()
             return child
         end
     end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") and AMMO_GUN_NAMES[child.Name] then
+                local humanoid = character:FindFirstChildOfClass("Humanoid")
+                if humanoid then
+                    pcall(function()
+                        humanoid:EquipTool(child)
+                    end)
+                end
+                return child
+            end
+        end
+    end
     return nil
 end
 
@@ -540,9 +554,13 @@ local function rageRenderStep(dt)
     end
     local desired = CFrame.lookAt(camPosition, targetPosition)
     local smooth = math.clamp(S.smooth, 0, 1)
-    local alpha = 1 - (1 - smooth) ^ (dt * 60)
-    alpha = math.clamp(alpha, 0, 1)
-    cam.CFrame = cam.CFrame:Lerp(desired, alpha)
+    if smooth >= 0.8 then
+        cam.CFrame = desired
+    else
+        local alpha = 1 - (1 - smooth) ^ (dt * 60)
+        alpha = math.clamp(alpha, 0, 1)
+        cam.CFrame = cam.CFrame:Lerp(desired, alpha)
+    end
 
     -- The cheat shoots by itself: triple Activate bursts, 10ms tick,
     -- only when the locked target is centered and line-of-sight is clear.
@@ -558,7 +576,7 @@ local function rageRenderStep(dt)
             if now >= nextFireAt and los then
                 local tool = equippedTool()
                 dbgTool = tool and tool.Name or "-"
-                if tool then
+                if tool or fireMethod ~= "activate" then
                     nextFireAt = now + 0.01
                     dbgTries += 1
                     if fireMethod == "click" then
@@ -584,7 +602,7 @@ local function rageRenderStep(dt)
                                 mouse1release()
                             end)
                         end
-                    else
+                    elseif tool then
                         for _ = 1, 3 do
                             local okAct, errAct = pcall(function()
                                 tool:Activate()
@@ -895,8 +913,9 @@ debugLabel.Text = "DBG: -"
 debugLabel.Parent = bodyFrame
 table.insert(menuUpdaters, function()
     debugLabel.Text = string.format(
-        "DBG %s lock=%s d=%s LOS=%s\ntool=%s tries=%d err=%s",
+        "DBG %s w=%s lock=%s d=%s LOS=%s\ntool=%s tries=%d err=%s",
         fireMethod,
+        windowFocused and "1" or "0",
         dbgLocked,
         dbgDist >= 0 and tostring(math.floor(dbgDist)) or "-",
         dbgLos,
