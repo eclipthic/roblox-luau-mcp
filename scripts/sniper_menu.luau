@@ -21,6 +21,7 @@ end
 local shared = sharedEnv()
 for _, key in ipairs({
     "RBX_LUAU_MCP_SNIPERMENU_Cleanup",
+    "RBX_LUAU_MCP_SILENTRAGE_Cleanup",
     "RBX_LUAU_MCP_SNIPERRAGE_Cleanup",
     "RBX_LUAU_MCP_MENU_Cleanup",
     "RBX_LUAU_MCP_ESP_Cleanup",
@@ -51,6 +52,7 @@ local S = {
     autofire = true,
     ammo = true,
     fullauto = true,
+    silent = true,
     fov = 450,
     smooth = 0.85,
 }
@@ -559,6 +561,10 @@ end
 
 local function rageRenderStep(dt)
     local cam = workspace.CurrentCamera
+    if S.silent then
+        lockedPlayer = nil
+        return
+    end
     if not S.aim or not cam or not windowFocused then
         lockedPlayer = nil
         return
@@ -660,6 +666,209 @@ local function rageRenderStep(dt)
     end
 end
 
+-- Silent Rage (hooks Tool.Activated; camera snapped only inside the fire
+-- handler, then restored - no visible camera movement. Self-firing via
+-- virtual mouse / Activate fallback while a target is locked with LOS.)
+-- ---------------------------------------------------------------------------
+
+local silHooked = {}
+local silOriginals = {}
+local silLockedPlayer = nil
+local silNextFireAt = 0
+local silTries = 0
+local silHits = 0
+local silLos = "?"
+local silDist = -1
+
+local function silFindNearest()
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return nil, nil
+    end
+    local bestPlayer = nil
+    local bestPart = nil
+    local bestDistance = math.huge
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and not isTeammate(player) then
+            local character, part = aliveCharacter(player)
+            if character and part then
+                local distance = (cam.CFrame.Position - part.Position).Magnitude
+                if distance <= 2500 and distance < bestDistance then
+                    bestDistance = distance
+                    bestPlayer = player
+                    bestPart = part
+                end
+            end
+        end
+    end
+    return bestPlayer, bestPart
+end
+
+local function silLockedValid()
+    if not silLockedPlayer or isTeammate(silLockedPlayer) then
+        return nil, nil
+    end
+    local character, part = aliveCharacter(silLockedPlayer)
+    if not character or not part then
+        return nil, nil
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return nil, nil
+    end
+    if (cam.CFrame.Position - part.Position).Magnitude > 2500 then
+        return nil, nil
+    end
+    return character, part
+end
+
+local function silMakeWrapper(originalFn)
+    return function(...)
+        if not S.silent or not S.aim or not windowFocused then
+            return originalFn(...)
+        end
+        if UserInputService:GetFocusedTextBox() then
+            return originalFn(...)
+        end
+        local cam = workspace.CurrentCamera
+        if not cam then
+            return originalFn(...)
+        end
+        local character, part = silLockedValid()
+        if not character then
+            local acquiredPlayer, acquiredPart = silFindNearest()
+            if not acquiredPlayer then
+                return originalFn(...)
+            end
+            silLockedPlayer = acquiredPlayer
+            character = acquiredPlayer.Character
+            part = acquiredPart
+        end
+        if not hasLineOfSight(character, part.Position, cam) then
+            return originalFn(...)
+        end
+        local camPosition = cam.CFrame.Position
+        if (part.Position - camPosition).Magnitude < 0.001 then
+            return originalFn(...)
+        end
+        local savedCFrame = cam.CFrame
+        cam.CFrame = CFrame.lookAt(camPosition, part.Position)
+        silHits += 1
+        local results = table.pack(pcall(originalFn, ...))
+        cam.CFrame = savedCFrame
+        if results[1] then
+            return table.unpack(results, 2, results.n)
+        end
+        error(results[2])
+    end
+end
+
+local function silHookTool(tool)
+    local okConnections, connections = pcall(function()
+        return getconnections(tool.Activated)
+    end)
+    if not okConnections or type(connections) ~= "table" then
+        return
+    end
+    for _, connection in ipairs(connections) do
+        local fn = connection.Function
+        if type(fn) == "function" and not silHooked[fn] then
+            local wrapper = silMakeWrapper(fn)
+            local okHook, original = pcall(function()
+                return hookfunction(fn, wrapper)
+            end)
+            if okHook then
+                silHooked[fn] = wrapper
+                silOriginals[wrapper] = original
+            end
+        end
+    end
+end
+
+local function silScanTools()
+    local character = localPlayer.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                silHookTool(child)
+            end
+        end
+    end
+    local backpack = localPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") then
+                silHookTool(child)
+            end
+        end
+    end
+end
+
+local function silAutofireTick()
+    if not S.silent or not S.autofire or not windowFocused then
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return
+    end
+    local character, part = silLockedValid()
+    if not character then
+        local acquiredPlayer, acquiredPart = silFindNearest()
+        if not acquiredPlayer then
+            silLockedPlayer = nil
+            silDist = -1
+            silLos = "?"
+            return
+        end
+        silLockedPlayer = acquiredPlayer
+        character = acquiredPlayer.Character
+        part = acquiredPart
+    end
+    silDist = math.floor((cam.CFrame.Position - part.Position).Magnitude)
+    silLos = tostring(hasLineOfSight(character, part.Position, cam))
+    if silLos == "false" then
+        return
+    end
+    local now = os.clock()
+    if now < silNextFireAt then
+        return
+    end
+    silNextFireAt = now + 0.09
+    silTries += 1
+    if fireMethod == "click" then
+        local okClick, errClick = pcall(function()
+            mouseclick1(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+        end)
+        if not okClick then
+            dbgErr = tostring(errClick)
+        end
+    elseif fireMethod == "press" then
+        local okPress, errPress = pcall(function()
+            mouse1press()
+        end)
+        if not okPress then
+            dbgErr = tostring(errPress)
+        end
+        pcall(function()
+            mouse1release()
+        end)
+    else
+        local tool = equippedTool()
+        if tool then
+            local okAct, errAct = pcall(function()
+                tool:Activate()
+            end)
+            if not okAct then
+                dbgErr = tostring(errAct)
+            end
+        end
+    end
+end
+
 -- Menu GUI ---------------------------------------------------------------------
 
 local menuGui = Instance.new("ScreenGui")
@@ -671,7 +880,7 @@ menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerG
 local ACCENT = Color3.fromRGB(124, 77, 255)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
-mainFrame.Size = UDim2.fromOffset(280, 382)
+mainFrame.Size = UDim2.fromOffset(280, 420)
 mainFrame.Position = UDim2.fromOffset(24, 120)
 mainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
 mainFrame.BackgroundTransparency = 0.05
@@ -726,7 +935,7 @@ bodyFrame.BackgroundTransparency = 1
 bodyFrame.BorderSizePixel = 0
 bodyFrame.Parent = mainFrame
 
-local EXPANDED_HEIGHT = 382
+local EXPANDED_HEIGHT = 420
 local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -912,15 +1121,23 @@ end, function(value)
         lockedPlayer = nil
     end
 end)
+makeToggle(192, "Silent Rage (no cam)", function()
+    return S.silent
+end, function(value)
+    S.silent = value
+    if not value then
+        silLockedPlayer = nil
+    end
+end)
 
-makeSlider(196, "Aim FOV", 100, 1200, function()
+makeSlider(232, "Aim FOV", 100, 1200, function()
     return S.fov
 end, function(value)
     S.fov = math.floor(value + 0.5)
 end, function(value)
     return tostring(math.floor(value))
 end)
-makeSlider(236, "Snap smooth", 0.05, 1, function()
+makeSlider(272, "Snap smooth", 0.05, 1, function()
     return S.smooth
 end, function(value)
     S.smooth = value
@@ -931,7 +1148,7 @@ end)
 local hintsLabel = Instance.new("TextLabel")
 hintsLabel.BackgroundTransparency = 1
 hintsLabel.Size = UDim2.fromOffset(248, 16)
-hintsLabel.Position = UDim2.fromOffset(16, 280)
+hintsLabel.Position = UDim2.fromOffset(16, 316)
 hintsLabel.Font = Enum.Font.Gotham
 hintsLabel.TextSize = 11
 hintsLabel.TextColor3 = Color3.fromRGB(140, 140, 155)
@@ -942,18 +1159,18 @@ hintsLabel.Parent = bodyFrame
 local hintsLabel2 = Instance.new("TextLabel")
 hintsLabel2.BackgroundTransparency = 1
 hintsLabel2.Size = UDim2.fromOffset(248, 16)
-hintsLabel2.Position = UDim2.fromOffset(16, 296)
+hintsLabel2.Position = UDim2.fromOffset(16, 332)
 hintsLabel2.Font = Enum.Font.Gotham
 hintsLabel2.TextSize = 11
 hintsLabel2.TextColor3 = Color3.fromRGB(140, 140, 155)
 hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
-hintsLabel2.Text = "FullAuto: aim+fire by itself"
+hintsLabel2.Text = "Silent: aim+fire, no camera move"
 hintsLabel2.Parent = bodyFrame
 
 local debugLabel = Instance.new("TextLabel")
 debugLabel.BackgroundTransparency = 1
 debugLabel.Size = UDim2.fromOffset(248, 28)
-debugLabel.Position = UDim2.fromOffset(16, 312)
+debugLabel.Position = UDim2.fromOffset(16, 348)
 debugLabel.Font = Enum.Font.Code
 debugLabel.TextSize = 11
 debugLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
@@ -963,7 +1180,7 @@ debugLabel.Text = "DBG: -"
 debugLabel.Parent = bodyFrame
 table.insert(menuUpdaters, function()
     debugLabel.Text = string.format(
-        "DBG %s w=%s lock=%s d=%s LOS=%s\ntool=%s tries=%d err=%s",
+        "DBG %s w=%s lock=%s d=%s LOS=%s\ntool=%s tries=%d sil=%d err=%s",
         fireMethod,
         windowFocused and "1" or "0",
         dbgLocked,
@@ -971,6 +1188,7 @@ table.insert(menuUpdaters, function()
         dbgLos,
         dbgTool,
         dbgTries,
+        silHits,
         dbgErr
     )
 end)
@@ -1013,10 +1231,14 @@ end))
 local refreshElapsed = 0
 local spoofElapsed = 0
 local menuElapsed = 0
+local silScanElapsed = 0
+local silFireElapsed = 0
 track(RunService.Heartbeat:Connect(function(dt)
     refreshElapsed += dt
     spoofElapsed += dt
     menuElapsed += dt
+    silScanElapsed += dt
+    silFireElapsed += dt
     if refreshElapsed >= 1 then
         refreshElapsed = 0
         espRefresh()
@@ -1028,6 +1250,14 @@ track(RunService.Heartbeat:Connect(function(dt)
                 spoofTool(tool)
             end
         end
+    end
+    if silScanElapsed >= 0.75 then
+        silScanElapsed = 0
+        silScanTools()
+    end
+    if silFireElapsed >= 0.09 then
+        silFireElapsed = 0
+        silAutofireTick()
     end
     if menuElapsed >= 0.15 then
         menuElapsed = 0
@@ -1044,6 +1274,8 @@ local function cleanup()
     S.aim = false
     S.autofire = false
     S.ammo = false
+    S.silent = false
+    silLockedPlayer = nil
     lockedPlayer = nil
     windowFocused = false
     pcall(function()
@@ -1068,6 +1300,15 @@ local function cleanup()
         destroyDrawing(entry.info)
     end
     table.clear(espBotEntries)
+    for wrapper, original in pairs(silOriginals) do
+        if type(original) == "function" then
+            pcall(function()
+                hookfunction(wrapper, original)
+            end)
+        end
+    end
+    table.clear(silOriginals)
+    table.clear(silHooked)
     restoreSpoof()
     menuGui:Destroy()
     if shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup == cleanup then
@@ -1083,6 +1324,7 @@ pcall(function()
     RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU_AIM")
 end)
 espRefresh()
+silScanTools()
 RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU", Enum.RenderPriority.Camera.Value + 1, espStep)
 RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU_AIM", Enum.RenderPriority.Last.Value, rageRenderStep)
 refreshMenu()
