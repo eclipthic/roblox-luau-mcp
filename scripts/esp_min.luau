@@ -1,7 +1,8 @@
--- Roblox Luau Helper MCP: Sniper Arena minimal passive ESP (from scratch)
+-- Roblox Luau Helper MCP: Sniper Arena minimal passive ESP (from scratch, v3)
 -- READ-ONLY: reads character positions/health and draws with the executor
 -- Drawing library. Writes nothing to game instances. Toggle: RightShift.
--- Targets: Players' Characters + Workspace/World-combat Humanoid models.
+-- Targets: Players' Characters + Humanoid models under Workspace,
+-- Workspace.World (match containers) and Workspace.Highlight (enemy bodies).
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -22,6 +23,7 @@ for _, key in ipairs({
     "RBX_LUAU_MCP_MENU_Cleanup",
     "RBX_LUAU_MCP_ESP_Cleanup",
     "RBX_LUAU_MCP_AIMBOT_Cleanup",
+    "RBX_LUAU_LUAU_MCP_FLY_Cleanup",
     "RBX_LUAU_MCP_FLY_Cleanup",
     "RBX_LUAU_MCP_GODMODE_Cleanup",
     "RBX_LUAU_MCP_AMMO_Cleanup",
@@ -94,6 +96,9 @@ local function consider(model, displayName, seen)
     if not model or model.Parent == nil or model == localPlayer.Character then
         return
     end
+    if not model:IsA("Model") then
+        return
+    end
     local humanoid = model:FindFirstChildOfClass("Humanoid")
     if not humanoid or humanoid.Health <= 0 then
         return
@@ -113,6 +118,22 @@ local function consider(model, displayName, seen)
     seen[model] = true
 end
 
+local function scanContainer(container, depth, seen, budget)
+    if not container or depth > 2 or budget.n > 1500 then
+        return
+    end
+    for _, child in ipairs(container:GetChildren()) do
+        budget.n += 1
+        if budget.n > 1500 then
+            return
+        end
+        consider(child, child.Name, seen)
+        if depth < 2 and (child:IsA("Folder") or child:IsA("Model")) then
+            scanContainer(child, depth + 1, seen, budget)
+        end
+    end
+end
+
 local function refreshTargets()
     local seen = {}
     for _, player in ipairs(Players:GetPlayers()) do
@@ -121,44 +142,16 @@ local function refreshTargets()
         end
     end
     for _, model in ipairs(workspace:GetChildren()) do
-        if model:IsA("Model") then
-            consider(model, model.Name, seen)
-        end
+        consider(model, model.Name, seen)
     end
+    local budget = { n = 0 }
     local worldFolder = workspace:FindFirstChild("World")
-    local combatFolder = worldFolder and worldFolder:FindFirstChild("combat")
-    if combatFolder then
-        for _, model in ipairs(combatFolder:GetChildren()) do
-            consider(model, model.Name, seen)
-            if model:IsA("Folder") then
-                for _, nested in ipairs(model:GetChildren()) do
-                    consider(nested, nested.Name, seen)
-                end
-            end
-        end
+    if worldFolder then
+        scanContainer(worldFolder, 0, seen, budget)
     end
     local highlightFolder = workspace:FindFirstChild("Highlight")
-    local xrayFolder = highlightFolder and highlightFolder:FindFirstChild("EnemyXRay")
-    local holderFolder = xrayFolder and xrayFolder:FindFirstChild("HighlightHolder")
-    if holderFolder then
-        for _, model in ipairs(holderFolder:GetChildren()) do
-            consider(model, model.Name, seen)
-        end
-    end
-    if combatFolder then
-        for _, subName in ipairs({ "Entities", "Instances" }) do
-            local subFolder = combatFolder:FindFirstChild(subName)
-            if subFolder then
-                for _, model in ipairs(subFolder:GetChildren()) do
-                    consider(model, model.Name, seen)
-                    if model:IsA("Folder") then
-                        for _, nested in ipairs(model:GetChildren()) do
-                            consider(nested, nested.Name, seen)
-                        end
-                    end
-                end
-            end
-        end
+    if highlightFolder then
+        scanContainer(highlightFolder, 0, seen, budget)
     end
     local stale = {}
     for model in pairs(targets) do
@@ -213,7 +206,7 @@ local function renderStep()
             continue
         end
         local width = math.clamp(height * 0.55, 8, 2000)
-        local left = topScreen.X - width * 0.5
+        local left = rootScreen.X - width * 0.5
         local topY = rootScreen.Y - (entry.topOff or 2.6) * focal / math.max(1, distance)
         entry.square.Position = Vector2.new(left, topY)
         entry.square.Size = Vector2.new(width, height)
