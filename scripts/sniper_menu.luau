@@ -50,6 +50,7 @@ local S = {
     aim = true,
     autofire = true,
     ammo = true,
+    fullauto = true,
     fov = 450,
     smooth = 0.85,
 }
@@ -525,7 +526,7 @@ local function rageRenderStep(dt)
         lockedPlayer = nil
         return
     end
-    local aimHeld = aimToggleOn or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    local aimHeld = S.fullauto or aimToggleOn or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
     dbgHeld = aimHeld
     dbgLocked = lockedPlayer and lockedPlayer.Name or "-"
     if not aimHeld then
@@ -629,7 +630,7 @@ menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerG
 local ACCENT = Color3.fromRGB(124, 77, 255)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
-mainFrame.Size = UDim2.fromOffset(280, 346)
+mainFrame.Size = UDim2.fromOffset(280, 382)
 mainFrame.Position = UDim2.fromOffset(24, 120)
 mainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
 mainFrame.BackgroundTransparency = 0.05
@@ -684,7 +685,7 @@ bodyFrame.BackgroundTransparency = 1
 bodyFrame.BorderSizePixel = 0
 bodyFrame.Parent = mainFrame
 
-local EXPANDED_HEIGHT = 346
+local EXPANDED_HEIGHT = 382
 local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -844,7 +845,7 @@ end, function(value)
         espHideAll()
     end
 end)
-makeToggle(48, "Aimbot (Caps/RMB)", function()
+makeToggle(48, "Aimbot", function()
     return S.aim
 end, function(value)
     S.aim = value
@@ -862,15 +863,23 @@ end, function(value)
         restoreSpoof()
     end
 end)
+makeToggle(156, "Full Auto (no keys)", function()
+    return S.fullauto
+end, function(value)
+    S.fullauto = value
+    if not value then
+        lockedPlayer = nil
+    end
+end)
 
-makeSlider(160, "Aim FOV", 100, 1200, function()
+makeSlider(196, "Aim FOV", 100, 1200, function()
     return S.fov
 end, function(value)
     S.fov = math.floor(value + 0.5)
 end, function(value)
     return tostring(math.floor(value))
 end)
-makeSlider(200, "Snap smooth", 0.05, 1, function()
+makeSlider(236, "Snap smooth", 0.05, 1, function()
     return S.smooth
 end, function(value)
     S.smooth = value
@@ -881,7 +890,7 @@ end)
 local hintsLabel = Instance.new("TextLabel")
 hintsLabel.BackgroundTransparency = 1
 hintsLabel.Size = UDim2.fromOffset(248, 16)
-hintsLabel.Position = UDim2.fromOffset(16, 244)
+hintsLabel.Position = UDim2.fromOffset(16, 280)
 hintsLabel.Font = Enum.Font.Gotham
 hintsLabel.TextSize = 11
 hintsLabel.TextColor3 = Color3.fromRGB(140, 140, 155)
@@ -892,18 +901,18 @@ hintsLabel.Parent = bodyFrame
 local hintsLabel2 = Instance.new("TextLabel")
 hintsLabel2.BackgroundTransparency = 1
 hintsLabel2.Size = UDim2.fromOffset(248, 16)
-hintsLabel2.Position = UDim2.fromOffset(16, 260)
+hintsLabel2.Position = UDim2.fromOffset(16, 296)
 hintsLabel2.Font = Enum.Font.Gotham
 hintsLabel2.TextSize = 11
 hintsLabel2.TextColor3 = Color3.fromRGB(140, 140, 155)
 hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
-hintsLabel2.Text = "Caps tap / RMB hold = aim+fire"
+hintsLabel2.Text = "FullAuto: aim+fire by itself"
 hintsLabel2.Parent = bodyFrame
 
 local debugLabel = Instance.new("TextLabel")
 debugLabel.BackgroundTransparency = 1
 debugLabel.Size = UDim2.fromOffset(248, 28)
-debugLabel.Position = UDim2.fromOffset(16, 278)
+debugLabel.Position = UDim2.fromOffset(16, 312)
 debugLabel.Font = Enum.Font.Code
 debugLabel.TextSize = 11
 debugLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
