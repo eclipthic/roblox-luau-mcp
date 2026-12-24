@@ -38,6 +38,13 @@ if Drawing == nil or type(Drawing.new) ~= "function" then
     error("Drawing library unavailable in this executor; sniper menu cannot start", 0)
 end
 
+local fireMethod = "activate"
+if type(mouseclick1) == "function" then
+    fireMethod = "click"
+elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
+    fireMethod = "press"
+end
+
 local S = {
     esp = true,
     aim = true,
@@ -50,13 +57,15 @@ local S = {
 local ESP_MAX_DISTANCE = 2000
 local AIM_MAX_DISTANCE = 2500
 local TEAM_CHECK = true
-local AUTOFIRE_CENTER_PX = 30
+local AUTOFIRE_CENTER_PX = 60
 
 local cleaned = false
 local conns = {}
 local windowFocused = true
 local espEntries = {}
+local espBotEntries = {}
 local lockedPlayer = nil
+local aimToggleOn = false
 local nextFireAt = 0
 local origAttrs = {}
 local origValues = {}
@@ -160,6 +169,40 @@ local function espRefresh()
             seen[player] = true
         end
     end
+    local seenBots = {}
+    for _, model in ipairs(workspace:GetChildren()) do
+        if model:IsA("Model") and model ~= localPlayer.Character then
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health > 0 then
+                local isPlayerCharacter = false
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if player.Character == model then
+                        isPlayerCharacter = true
+                        break
+                    end
+                end
+                if not isPlayerCharacter then
+                    if not espBotEntries[model] then
+                        espBotEntries[model] = espCreateEntry()
+                    end
+                    seenBots[model] = true
+                end
+            end
+        end
+    end
+    local staleBots = {}
+    for model in pairs(espBotEntries) do
+        if not seenBots[model] or model.Parent == nil then
+            table.insert(staleBots, model)
+        end
+    end
+    for _, model in ipairs(staleBots) do
+        local entry = espBotEntries[model]
+        destroyDrawing(entry.square)
+        destroyDrawing(entry.name)
+        destroyDrawing(entry.info)
+        espBotEntries[model] = nil
+    end
     local stale = {}
     for player in pairs(espEntries) do
         if not seen[player] then
@@ -217,10 +260,51 @@ local function espRender(cam)
         entry.info.Position = Vector2.new(centerX, topY + height + 3)
         entry.info.Visible = true
     end
+    for model, entry in pairs(espBotEntries) do
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        local part = targetPartOf(model)
+        if not humanoid or humanoid.Health <= 0 or not part or model.Parent == nil then
+            espHide(entry)
+            continue
+        end
+        local root = model:FindFirstChild("HumanoidRootPart") or part
+        local distance = (cam.CFrame.Position - root.Position).Magnitude
+        if distance > ESP_MAX_DISTANCE then
+            espHide(entry)
+            continue
+        end
+        local topScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, 0.7, 0))
+        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 2.9, 0))
+        if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
+            espHide(entry)
+            continue
+        end
+        local height = math.abs(bottomScreen.Y - topScreen.Y)
+        if height < 4 then
+            espHide(entry)
+            continue
+        end
+        local width = math.clamp(height * 0.55, 8, 2000)
+        local left = topScreen.X - width * 0.5
+        local topY = math.min(topScreen.Y, bottomScreen.Y)
+        local centerX = left + width * 0.5
+        entry.square.Position = Vector2.new(left, topY)
+        entry.square.Size = Vector2.new(width, height)
+        entry.square.Visible = true
+        entry.name.Text = model.Name
+        entry.name.Position = Vector2.new(centerX, topY - 18)
+        entry.name.Visible = true
+        entry.info.Text = string.format("%dm | %d HP", math.floor(distance + 0.5), math.floor(humanoid.Health + 0.5))
+        entry.info.Position = Vector2.new(centerX, topY + height + 3)
+        entry.info.Visible = true
+    end
 end
 
 local function espHideAll()
     for _, entry in pairs(espEntries) do
+        espHide(entry)
+    end
+    for _, entry in pairs(espBotEntries) do
         espHide(entry)
     end
 end
@@ -403,11 +487,15 @@ local function lockedValid(cam)
     return character, part, screenPosition
 end
 
-local function rageRenderStep(dt)
+local function espStep()
     local cam = workspace.CurrentCamera
     if S.esp and cam then
         espRender(cam)
     end
+end
+
+local function rageRenderStep(dt)
+    local cam = workspace.CurrentCamera
     if not S.aim or not cam or not windowFocused then
         lockedPlayer = nil
         return
@@ -416,7 +504,8 @@ local function rageRenderStep(dt)
         lockedPlayer = nil
         return
     end
-    if not UserInputService:IsKeyDown(Enum.KeyCode.CapsLock) then
+    local aimHeld = aimToggleOn or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    if not aimHeld then
         lockedPlayer = nil
         return
     end
@@ -457,10 +546,29 @@ local function rageRenderStep(dt)
                 local tool = equippedTool()
                 if tool then
                     nextFireAt = now + 0.01
-                    for _ = 1, 3 do
-                        pcall(function()
-                            tool:Activate()
-                        end)
+                    if fireMethod == "click" then
+                        local cx = viewport.X * 0.5
+                        local cy = viewport.Y * 0.5
+                        for _ = 1, 3 do
+                            pcall(function()
+                                mouseclick1(cx, cy)
+                            end)
+                        end
+                    elseif fireMethod == "press" then
+                        for _ = 1, 3 do
+                            pcall(function()
+                                mouse1press()
+                            end)
+                            pcall(function()
+                                mouse1release()
+                            end)
+                        end
+                    else
+                        for _ = 1, 3 do
+                            pcall(function()
+                                tool:Activate()
+                            end)
+                        end
                     end
                 end
             end
@@ -694,7 +802,7 @@ end, function(value)
         espHideAll()
     end
 end)
-makeToggle(48, "Aimbot (CapsLock)", function()
+makeToggle(48, "Aimbot (Caps/RMB)", function()
     return S.aim
 end, function(value)
     S.aim = value
@@ -747,7 +855,7 @@ hintsLabel2.Font = Enum.Font.Gotham
 hintsLabel2.TextSize = 11
 hintsLabel2.TextColor3 = Color3.fromRGB(140, 140, 155)
 hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
-hintsLabel2.Text = "Hold CapsLock = aim + self-fire"
+hintsLabel2.Text = "Caps tap / RMB hold = aim+fire"
 hintsLabel2.Parent = bodyFrame
 
 -- Wiring -----------------------------------------------------------------------
@@ -776,6 +884,11 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
         S.esp = not S.esp
         if not S.esp then
             espHideAll()
+        end
+    elseif input.KeyCode == Enum.KeyCode.CapsLock then
+        aimToggleOn = not aimToggleOn
+        if not aimToggleOn then
+            lockedPlayer = nil
         end
     end
 end))
@@ -819,6 +932,9 @@ local function cleanup()
     pcall(function()
         RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU")
     end)
+    pcall(function()
+        RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU_AIM")
+    end)
     for _, conn in ipairs(conns) do
         conn:Disconnect()
     end
@@ -829,6 +945,12 @@ local function cleanup()
         destroyDrawing(entry.info)
     end
     table.clear(espEntries)
+    for _, entry in pairs(espBotEntries) do
+        destroyDrawing(entry.square)
+        destroyDrawing(entry.name)
+        destroyDrawing(entry.info)
+    end
+    table.clear(espBotEntries)
     restoreSpoof()
     menuGui:Destroy()
     if shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup == cleanup then
@@ -840,6 +962,10 @@ shared.RBX_LUAU_MCP_SNIPERMENU_Cleanup = cleanup
 pcall(function()
     RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU")
 end)
+pcall(function()
+    RunService:UnbindFromRenderStep("RBX_LUAU_MCP_SNIPERMENU_AIM")
+end)
 espRefresh()
-RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU", Enum.RenderPriority.Camera.Value + 1, rageRenderStep)
+RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU", Enum.RenderPriority.Camera.Value + 1, espStep)
+RunService:BindToRenderStep("RBX_LUAU_MCP_SNIPERMENU_AIM", Enum.RenderPriority.Last.Value, rageRenderStep)
 refreshMenu()
