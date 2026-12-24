@@ -66,6 +66,13 @@ local espEntries = {}
 local espBotEntries = {}
 local lockedPlayer = nil
 local aimToggleOn = false
+local dbgLos = "?"
+local dbgDist = -1
+local dbgTries = 0
+local dbgErr = "-"
+local dbgTool = "-"
+local dbgLocked = "-"
+local dbgHeld = false
 local nextFireAt = 0
 local origAttrs = {}
 local origValues = {}
@@ -505,6 +512,8 @@ local function rageRenderStep(dt)
         return
     end
     local aimHeld = aimToggleOn or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    dbgHeld = aimHeld
+    dbgLocked = lockedPlayer and lockedPlayer.Name or "-"
     if not aimHeld then
         lockedPlayer = nil
         return
@@ -518,6 +527,7 @@ local function rageRenderStep(dt)
             return
         end
         lockedPlayer = acquiredPlayer
+        dbgLocked = acquiredPlayer.Name
         part = acquiredPart
         screenPosition = acquiredScreen
         character = acquiredPlayer.Character
@@ -540,34 +550,48 @@ local function rageRenderStep(dt)
         local viewport = cam.ViewportSize
         local dx = screenPosition.X - viewport.X * 0.5
         local dy = screenPosition.Y - viewport.Y * 0.5
-        if math.sqrt(dx * dx + dy * dy) <= AUTOFIRE_CENTER_PX then
+        dbgDist = math.sqrt(dx * dx + dy * dy)
+        if dbgDist <= AUTOFIRE_CENTER_PX then
+            local los = hasLineOfSight(character, targetPosition, cam)
+            dbgLos = tostring(los)
             local now = os.clock()
-            if now >= nextFireAt and hasLineOfSight(character, targetPosition, cam) then
+            if now >= nextFireAt and los then
                 local tool = equippedTool()
+                dbgTool = tool and tool.Name or "-"
                 if tool then
                     nextFireAt = now + 0.01
+                    dbgTries += 1
                     if fireMethod == "click" then
                         local cx = viewport.X * 0.5
                         local cy = viewport.Y * 0.5
                         for _ = 1, 3 do
-                            pcall(function()
+                            local okClick, errClick = pcall(function()
                                 mouseclick1(cx, cy)
                             end)
+                            if not okClick then
+                                dbgErr = tostring(errClick)
+                            end
                         end
                     elseif fireMethod == "press" then
                         for _ = 1, 3 do
-                            pcall(function()
+                            local okPress, errPress = pcall(function()
                                 mouse1press()
                             end)
+                            if not okPress then
+                                dbgErr = tostring(errPress)
+                            end
                             pcall(function()
                                 mouse1release()
                             end)
                         end
                     else
                         for _ = 1, 3 do
-                            pcall(function()
+                            local okAct, errAct = pcall(function()
                                 tool:Activate()
                             end)
+                            if not okAct then
+                                dbgErr = tostring(errAct)
+                            end
                         end
                     end
                 end
@@ -587,7 +611,7 @@ menuGui.Parent = localPlayer:WaitForChild("PlayerGui", 5) or localPlayer.PlayerG
 local ACCENT = Color3.fromRGB(124, 77, 255)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "Main"
-mainFrame.Size = UDim2.fromOffset(280, 330)
+mainFrame.Size = UDim2.fromOffset(280, 346)
 mainFrame.Position = UDim2.fromOffset(24, 120)
 mainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
 mainFrame.BackgroundTransparency = 0.05
@@ -642,7 +666,7 @@ bodyFrame.BackgroundTransparency = 1
 bodyFrame.BorderSizePixel = 0
 bodyFrame.Parent = mainFrame
 
-local EXPANDED_HEIGHT = 330
+local EXPANDED_HEIGHT = 346
 local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
@@ -857,6 +881,30 @@ hintsLabel2.TextColor3 = Color3.fromRGB(140, 140, 155)
 hintsLabel2.TextXAlignment = Enum.TextXAlignment.Left
 hintsLabel2.Text = "Caps tap / RMB hold = aim+fire"
 hintsLabel2.Parent = bodyFrame
+
+local debugLabel = Instance.new("TextLabel")
+debugLabel.BackgroundTransparency = 1
+debugLabel.Size = UDim2.fromOffset(248, 28)
+debugLabel.Position = UDim2.fromOffset(16, 278)
+debugLabel.Font = Enum.Font.Code
+debugLabel.TextSize = 11
+debugLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
+debugLabel.TextXAlignment = Enum.TextXAlignment.Left
+debugLabel.TextWrapped = true
+debugLabel.Text = "DBG: -"
+debugLabel.Parent = bodyFrame
+table.insert(menuUpdaters, function()
+    debugLabel.Text = string.format(
+        "DBG %s lock=%s d=%s LOS=%s\ntool=%s tries=%d err=%s",
+        fireMethod,
+        dbgLocked,
+        dbgDist >= 0 and tostring(math.floor(dbgDist)) or "-",
+        dbgLos,
+        dbgTool,
+        dbgTries,
+        dbgErr
+    )
+end)
 
 -- Wiring -----------------------------------------------------------------------
 
