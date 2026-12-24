@@ -1,10 +1,13 @@
--- Roblox Luau Helper MCP: Sniper Arena silent rage (no camera movement)
+-- Roblox Luau Helper MCP: Sniper Arena silent rage (v2, hands-free)
 -- Silent aim: hooks the weapon Tool.Activated handlers. On each shot the
 -- camera is snapped to the locked enemy head ONLY for the duration of the
--- game's own fire handler, then restored - the crosshair never moves.
--- Self-fire: while enabled, a locked visible target gets virtual mouse
--- clicks (or Tool:Activate bursts as fallback) until it dies/leaves FOV.
--- No WalkSpeed/fly/teleport/noclip/hooks on remotes. Toggle: T.
+-- game's own fire handler, then restored in the same call - no visible
+-- camera movement. Target = nearest alive enemy by world distance (any
+-- screen position, including behind the camera). Self-fire: while enabled,
+-- a locked target with line-of-sight gets virtual mouse clicks (or
+-- Tool:Activate bursts as fallback) until it dies or leaves range.
+-- No WalkSpeed/fly/teleport/noclip. Toggle: T.
+-- DBG line (top-left Drawing text) shows lock / hits mismatches immediately.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,6 +26,7 @@ for _, key in ipairs({
     "RBX_LUAU_MCP_SNAPFIRE_Cleanup",
     "RBX_LUAU_MCP_SNIPERRAGE_Cleanup",
     "RBX_LUAU_MCP_SNIPERMENU_Cleanup",
+    "RBX_LUAU_MCP_MENU_Cleanup",
 }) do
     if type(shared[key]) == "function" then
         pcall(shared[key])
@@ -40,7 +44,6 @@ elseif type(mouse1press) == "function" and type(mouse1release) == "function" the
     fireMethod = "press"
 end
 
-local FOV_PX = 700
 local MAX_DISTANCE = 2500
 local TEAM_CHECK = true
 
@@ -53,7 +56,10 @@ local originals = {}
 local lockedPlayer = nil
 local nextFireAt = 0
 local dbgTries = 0
+local dbgHits = 0
 local dbgErr = "-"
+local dbgDist = -1
+local dbgLos = "?"
 
 local function isTeammate(player)
     return TEAM_CHECK and player.Team ~= nil and player.Team == localPlayer.Team
@@ -97,42 +103,31 @@ local function hasLineOfSight(targetCharacter, targetPosition, cam)
     return result.Instance:IsDescendantOf(targetCharacter)
 end
 
-local function findTarget()
+local function findNearestEnemy()
     local cam = workspace.CurrentCamera
     if not cam then
-        return nil, nil, nil
+        return nil, nil
     end
-    local viewport = cam.ViewportSize
-    local centerX = viewport.X * 0.5
-    local centerY = viewport.Y * 0.5
     local bestPlayer = nil
     local bestPart = nil
-    local bestScore = math.huge
+    local bestDistance = math.huge
     for _, player in ipairs(Players:GetPlayers()) do
         if player ~= localPlayer and not isTeammate(player) then
             local character, part = aliveCharacter(player)
             if character and part then
                 local distance = (cam.CFrame.Position - part.Position).Magnitude
-                if distance <= MAX_DISTANCE then
-                    local screenPosition, onScreen = cam:WorldToViewportPoint(part.Position)
-                    if onScreen and screenPosition.Z > 0 then
-                        local dx = screenPosition.X - centerX
-                        local dy = screenPosition.Y - centerY
-                        local score = math.sqrt(dx * dx + dy * dy)
-                        if score <= FOV_PX and score < bestScore then
-                            bestScore = score
-                            bestPlayer = player
-                            bestPart = part
-                        end
-                    end
+                if distance <= MAX_DISTANCE and distance < bestDistance then
+                    bestDistance = distance
+                    bestPlayer = player
+                    bestPart = part
                 end
             end
         end
     end
-    return bestPlayer, bestPart, cam
+    return bestPlayer, bestPart
 end
 
-local function lockedTargetValid(cam)
+local function lockedValid()
     if not lockedPlayer or isTeammate(lockedPlayer) then
         return nil, nil
     end
@@ -140,17 +135,11 @@ local function lockedTargetValid(cam)
     if not character or not part then
         return nil, nil
     end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return nil, nil
+    end
     if (cam.CFrame.Position - part.Position).Magnitude > MAX_DISTANCE then
-        return nil, nil
-    end
-    local screenPosition, onScreen = cam:WorldToViewportPoint(part.Position)
-    if not onScreen or screenPosition.Z <= 0 then
-        return nil, nil
-    end
-    local viewport = cam.ViewportSize
-    local dx = screenPosition.X - viewport.X * 0.5
-    local dy = screenPosition.Y - viewport.Y * 0.5
-    if math.sqrt(dx * dx + dy * dy) > FOV_PX * 1.5 then
         return nil, nil
     end
     return character, part
@@ -168,9 +157,9 @@ local function makeWrapper(originalFn)
         if not cam then
             return originalFn(...)
         end
-        local character, part = lockedTargetValid(cam)
+        local character, part = lockedValid()
         if not character then
-            local acquiredPlayer, acquiredPart = findTarget()
+            local acquiredPlayer, acquiredPart = findNearestEnemy()
             if not acquiredPlayer then
                 return originalFn(...)
             end
@@ -187,6 +176,7 @@ local function makeWrapper(originalFn)
         end
         local savedCFrame = cam.CFrame
         cam.CFrame = CFrame.lookAt(camPosition, part.Position)
+        dbgHits += 1
         local results = table.pack(pcall(originalFn, ...))
         cam.CFrame = savedCFrame
         if results[1] then
@@ -273,40 +263,9 @@ debugText.Color = Color3.fromRGB(255, 200, 80)
 debugText.Position = Vector2.new(12, 420)
 debugText.Text = "SILENT loading..."
 
-local function autofireTick()
-    if not enabled or not windowFocused then
-        return
-    end
-    if UserInputService:GetFocusedTextBox() then
-        return
-    end
-    local cam = workspace.CurrentCamera
-    if not cam then
-        return
-    end
-    local character, part = lockedTargetValid(cam)
-    if not character then
-        local acquiredPlayer, acquiredPart = findTarget()
-        if not acquiredPlayer then
-            lockedPlayer = nil
-            debugText.Text = string.format("SILENT %s lock=- tries=%d hooks=%d err=%s", fireMethod, dbgTries, #originals and 0 or 0, dbgErr)
-            return
-        end
-        lockedPlayer = acquiredPlayer
-        character = acquiredPlayer.Character
-        part = acquiredPart
-    end
-    if not hasLineOfSight(character, part.Position, cam) then
-        debugText.Text = string.format("SILENT %s lock=%s LOS=false tries=%d err=%s", fireMethod, lockedPlayer.Name, dbgTries, dbgErr)
-        return
-    end
-    local now = os.clock()
-    if now < nextFireAt then
-        return
-    end
-    nextFireAt = now + 0.09
-    dbgTries += 1
+local function fireOnce()
     if fireMethod == "click" then
+        local cam = workspace.CurrentCamera
         local ok, err = pcall(function()
             mouseclick1(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
         end)
@@ -332,9 +291,48 @@ local function autofireTick()
             if not ok then
                 dbgErr = tostring(err)
             end
+        else
+            dbgErr = "no tool"
         end
     end
-    debugText.Text = string.format("SILENT %s lock=%s tries=%d err=%s", fireMethod, lockedPlayer.Name, dbgTries, dbgErr)
+end
+
+local function autofireTick()
+    if not enabled or not windowFocused then
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return
+    end
+    local character, part = lockedValid()
+    if not character then
+        local acquiredPlayer, acquiredPart = findNearestEnemy()
+        if not acquiredPlayer then
+            lockedPlayer = nil
+            dbgDist = -1
+            dbgLos = "?"
+            return
+        end
+        lockedPlayer = acquiredPlayer
+        character = acquiredPlayer.Character
+        part = acquiredPart
+    end
+    dbgDist = math.floor((cam.CFrame.Position - part.Position).Magnitude)
+    dbgLos = tostring(hasLineOfSight(character, part.Position, cam))
+    if dbgLos == "false" then
+        return
+    end
+    local now = os.clock()
+    if now < nextFireAt then
+        return
+    end
+    nextFireAt = now + 0.09
+    dbgTries += 1
+    fireOnce()
 end
 
 table.insert(conns, UserInputService.WindowFocused:Connect(function()
@@ -382,16 +380,17 @@ table.insert(conns, RunService.Heartbeat:Connect(function(dt)
         for _ in pairs(originals) do
             hookCount += 1
         end
-        if enabled then
-            debugText.Text = string.format(
-                "SILENT %s lock=%s tries=%d hooks=%d err=%s",
-                fireMethod,
-                lockedPlayer and lockedPlayer.Name or "-",
-                dbgTries,
-                hookCount,
-                dbgErr
-            )
-        end
+        debugText.Text = string.format(
+            "SILENT %s lock=%s d=%s LOS=%s hits=%d tries=%d hooks=%d err=%s",
+            fireMethod,
+            lockedPlayer and lockedPlayer.Name or "-",
+            dbgDist >= 0 and tostring(dbgDist) or "-",
+            dbgLos,
+            dbgHits,
+            dbgTries,
+            hookCount,
+            dbgErr
+        )
     end
 end))
 
