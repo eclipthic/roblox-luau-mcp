@@ -222,24 +222,32 @@ local function espRefresh()
         end
         seenBots[model] = true
     end
+    local budget = { n = 0 }
+    local function scanContainer(container, depth)
+        if not container or depth > 3 or budget.n > 2000 then
+            return
+        end
+        for _, child in ipairs(container:GetChildren()) do
+            budget.n += 1
+            if budget.n > 2000 then
+                return
+            end
+            considerBot(child)
+            if depth < 3 and (child:IsA("Folder") or child:IsA("Model")) then
+                scanContainer(child, depth + 1)
+            end
+        end
+    end
     for _, model in ipairs(workspace:GetChildren()) do
         considerBot(model)
     end
     local worldFolder = workspace:FindFirstChild("World")
     if worldFolder then
-        for _, subName in ipairs({ "combat", "default" }) do
-            local subFolder = worldFolder:FindFirstChild(subName)
-            if subFolder then
-                for _, model in ipairs(subFolder:GetChildren()) do
-                    considerBot(model)
-                    if model:IsA("Folder") then
-                        for _, nested in ipairs(model:GetChildren()) do
-                            considerBot(nested)
-                        end
-                    end
-                end
-            end
-        end
+        scanContainer(worldFolder, 0)
+    end
+    local highlightFolder = workspace:FindFirstChild("Highlight")
+    if highlightFolder then
+        scanContainer(highlightFolder, 0)
     end
     local staleBots = {}
     for model in pairs(espBotEntries) do
@@ -1239,7 +1247,7 @@ track(RunService.Heartbeat:Connect(function(dt)
     menuElapsed += dt
     silScanElapsed += dt
     silFireElapsed += dt
-    if refreshElapsed >= 1 then
+    if refreshElapsed >= 0.4 then
         refreshElapsed = 0
         espRefresh()
     end
