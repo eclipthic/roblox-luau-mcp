@@ -137,6 +137,29 @@ local function refreshTargets()
             end
         end
     end
+    local highlightFolder = workspace:FindFirstChild("Highlight")
+    local xrayFolder = highlightFolder and highlightFolder:FindFirstChild("EnemyXRay")
+    local holderFolder = xrayFolder and xrayFolder:FindFirstChild("HighlightHolder")
+    if holderFolder then
+        for _, model in ipairs(holderFolder:GetChildren()) do
+            consider(model, model.Name, seen)
+        end
+    end
+    if combatFolder then
+        for _, subName in ipairs({ "Entities", "Instances" }) do
+            local subFolder = combatFolder:FindFirstChild(subName)
+            if subFolder then
+                for _, model in ipairs(subFolder:GetChildren()) do
+                    consider(model, model.Name, seen)
+                    if model:IsA("Folder") then
+                        for _, nested in ipairs(model:GetChildren()) do
+                            consider(nested, nested.Name, seen)
+                        end
+                    end
+                end
+            end
+        end
+    end
     local stale = {}
     for model in pairs(targets) do
         if not seen[model] or model.Parent == nil then
@@ -178,20 +201,20 @@ local function renderStep()
             hideEntry(entry)
             continue
         end
-        local topScreen = cam:WorldToViewportPoint(root.Position + Vector3.new(0, entry.topOff or 2.6, 0))
-        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, entry.botOff or 2.9, 0))
-        if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
+        local rootScreen = cam:WorldToViewportPoint(root.Position)
+        if rootScreen.Z <= 0 then
             hideEntry(entry)
             continue
         end
-        local height = math.abs(bottomScreen.Y - topScreen.Y)
+        local focal = (cam.ViewportSize.Y * 0.5) / math.tan(math.rad(cam.FieldOfView * 0.5))
+        local height = ((entry.topOff or 2.6) + (entry.botOff or 2.9)) * focal / math.max(1, distance)
         if height < 4 then
             hideEntry(entry)
             continue
         end
         local width = math.clamp(height * 0.55, 8, 2000)
         local left = topScreen.X - width * 0.5
-        local topY = math.min(topScreen.Y, bottomScreen.Y)
+        local topY = rootScreen.Y - (entry.topOff or 2.6) * focal / math.max(1, distance)
         entry.square.Position = Vector2.new(left, topY)
         entry.square.Size = Vector2.new(width, height)
         entry.square.Visible = true
@@ -227,7 +250,7 @@ end))
 local refreshElapsed = 0
 table.insert(conns, RunService.Heartbeat:Connect(function(dt)
     refreshElapsed += dt
-    if refreshElapsed >= 1 then
+    if refreshElapsed >= 0.4 then
         refreshElapsed = 0
         refreshTargets()
     end
