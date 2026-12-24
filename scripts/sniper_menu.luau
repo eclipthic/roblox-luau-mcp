@@ -140,6 +140,18 @@ local function destroyDrawing(drawing)
     end)
 end
 
+local function boxOffsets(model, root)
+    local ok, cf, size = pcall(function()
+        return model:GetBoundingBox()
+    end)
+    if ok and cf and size then
+        local topY = cf.Position.Y + size.Y * 0.5
+        local bottomY = cf.Position.Y - size.Y * 0.5
+        return math.clamp(topY - root.Position.Y, 0.5, 20), math.clamp(root.Position.Y - bottomY, 0.5, 20)
+    end
+    return 2.6, 2.9
+end
+
 local function espCreateEntry()
     local square = Drawing.new("Square")
     square.Visible = false
@@ -148,17 +160,17 @@ local function espCreateEntry()
     square.Filled = false
     local nameText = Drawing.new("Text")
     nameText.Visible = false
-    nameText.Center = true
+    nameText.Center = false
     nameText.Outline = true
     nameText.Size = 14
     nameText.Color = Color3.fromRGB(255, 70, 70)
     local infoText = Drawing.new("Text")
     infoText.Visible = false
-    infoText.Center = true
+    infoText.Center = false
     infoText.Outline = true
     infoText.Size = 13
     infoText.Color = Color3.fromRGB(255, 255, 255)
-    return { square = square, name = nameText, info = infoText }
+    return { square = square, name = nameText, info = infoText, topOff = 2.6, botOff = 2.9 }
 end
 
 local function espHide(entry)
@@ -174,26 +186,55 @@ local function espRefresh()
             if not espEntries[player] then
                 espEntries[player] = espCreateEntry()
             end
+            local rootPart = player.Character:FindFirstChild("HumanoidRootPart") or targetPartOf(player.Character)
+            if rootPart then
+                local topOff, botOff = boxOffsets(player.Character, rootPart)
+                espEntries[player].topOff = topOff
+                espEntries[player].botOff = botOff
+            end
             seen[player] = true
         end
     end
     local seenBots = {}
+    local function considerBot(model)
+        if not model:IsA("Model") or model == localPlayer.Character then
+            return
+        end
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then
+            return
+        end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Character == model then
+                return
+            end
+        end
+        if not espBotEntries[model] then
+            espBotEntries[model] = espCreateEntry()
+        end
+        local rootPart = model:FindFirstChild("HumanoidRootPart") or targetPartOf(model)
+        if rootPart then
+            local topOff, botOff = boxOffsets(model, rootPart)
+            espBotEntries[model].topOff = topOff
+            espBotEntries[model].botOff = botOff
+        end
+        seenBots[model] = true
+    end
     for _, model in ipairs(workspace:GetChildren()) do
-        if model:IsA("Model") and model ~= localPlayer.Character then
-            local humanoid = model:FindFirstChildOfClass("Humanoid")
-            if humanoid and humanoid.Health > 0 then
-                local isPlayerCharacter = false
-                for _, player in ipairs(Players:GetPlayers()) do
-                    if player.Character == model then
-                        isPlayerCharacter = true
-                        break
+        considerBot(model)
+    end
+    local worldFolder = workspace:FindFirstChild("World")
+    if worldFolder then
+        for _, subName in ipairs({ "combat", "default" }) do
+            local subFolder = worldFolder:FindFirstChild(subName)
+            if subFolder then
+                for _, model in ipairs(subFolder:GetChildren()) do
+                    considerBot(model)
+                    if model:IsA("Folder") then
+                        for _, nested in ipairs(model:GetChildren()) do
+                            considerBot(nested)
+                        end
                     end
-                end
-                if not isPlayerCharacter then
-                    if not espBotEntries[model] then
-                        espBotEntries[model] = espCreateEntry()
-                    end
-                    seenBots[model] = true
                 end
             end
         end
@@ -242,8 +283,8 @@ local function espRender(cam)
             espHide(entry)
             continue
         end
-        local topScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, 0.7, 0))
-        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 2.9, 0))
+        local topScreen = cam:WorldToViewportPoint(root.Position + Vector3.new(0, entry.topOff or 2.6, 0))
+        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, entry.botOff or 2.9, 0))
         if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
             espHide(entry)
             continue
@@ -262,10 +303,10 @@ local function espRender(cam)
         entry.square.Size = Vector2.new(width, height)
         entry.square.Visible = true
         entry.name.Text = player.DisplayName
-        entry.name.Position = Vector2.new(centerX, topY - 18)
+        entry.name.Position = Vector2.new(left, topY - 18)
         entry.name.Visible = true
         entry.info.Text = string.format("%dm | %d HP", math.floor(distance + 0.5), humanoid and math.floor(humanoid.Health + 0.5) or 0)
-        entry.info.Position = Vector2.new(centerX, topY + height + 3)
+        entry.info.Position = Vector2.new(left, topY + height + 3)
         entry.info.Visible = true
     end
     for model, entry in pairs(espBotEntries) do
@@ -281,8 +322,8 @@ local function espRender(cam)
             espHide(entry)
             continue
         end
-        local topScreen = cam:WorldToViewportPoint(part.Position + Vector3.new(0, 0.7, 0))
-        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 2.9, 0))
+        local topScreen = cam:WorldToViewportPoint(root.Position + Vector3.new(0, entry.topOff or 2.6, 0))
+        local bottomScreen = cam:WorldToViewportPoint(root.Position - Vector3.new(0, entry.botOff or 2.9, 0))
         if topScreen.Z <= 0 or bottomScreen.Z <= 0 then
             espHide(entry)
             continue
@@ -300,10 +341,10 @@ local function espRender(cam)
         entry.square.Size = Vector2.new(width, height)
         entry.square.Visible = true
         entry.name.Text = model.Name
-        entry.name.Position = Vector2.new(centerX, topY - 18)
+        entry.name.Position = Vector2.new(left, topY - 18)
         entry.name.Visible = true
         entry.info.Text = string.format("%dm | %d HP", math.floor(distance + 0.5), math.floor(humanoid.Health + 0.5))
-        entry.info.Position = Vector2.new(centerX, topY + height + 3)
+        entry.info.Position = Vector2.new(left, topY + height + 3)
         entry.info.Visible = true
     end
 end
