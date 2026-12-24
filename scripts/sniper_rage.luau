@@ -26,7 +26,7 @@ if Drawing == nil or type(Drawing.new) ~= "function" then
     error("Drawing library unavailable in this executor; rage script cannot start", 0)
 end
 
-local AIM_FOV = 350
+local AIM_FOV = 5000
 local AIM_MAX_DISTANCE = 2500
 local TEAM_CHECK = true
 local ESP_MAX_DISTANCE = 2000
@@ -409,8 +409,8 @@ local function rageRenderStep(dt)
         part = acquiredPart
         screenPosition = acquiredScreen
         character = acquiredPlayer.Character
-        lockEngageAt = os.clock() + math.random() * 0.04
-        lockSmooth = 0.3 + math.random() * 0.15
+        lockEngageAt = os.clock()
+        lockSmooth = 1
     end
     if os.clock() < lockEngageAt then
         return
@@ -426,19 +426,16 @@ local function rageRenderStep(dt)
     alpha = math.clamp(alpha, 0, 1)
     cam.CFrame = cam.CFrame:Lerp(desired, alpha)
 
-    -- Autofire: only when centered, with line of sight, jittered interval.
-    local viewport = cam.ViewportSize
-    local dx = screenPosition.X - viewport.X * 0.5
-    local dy = screenPosition.Y - viewport.Y * 0.5
-    if math.sqrt(dx * dx + dy * dy) <= AUTOFIRE_CENTER_PX then
-        local now = os.clock()
-        if now >= nextFireAt and hasLineOfSight(character, targetPosition, cam) then
-            local tool = equippedTool()
-            if tool then
+    -- Rage autofire (doubletap-style): triple Activate, no LOS/center gate.
+    local now = os.clock()
+    if now >= nextFireAt then
+        local tool = equippedTool()
+        if tool then
+            nextFireAt = now + 0.01
+            for _ = 1, 3 do
                 pcall(function()
                     tool:Activate()
                 end)
-                nextFireAt = now + 0.05 + math.random() * 0.03
             end
         end
     end
